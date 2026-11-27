@@ -26,19 +26,25 @@ const credentials = Buffer.from(JSON.stringify({
 function setup(t, { googleFails = false, aiFails = false, aiText = "AI translation" } = {}) {
   const calls = [];
   const mappings = new Map();
+  const metadata = new Map();
   const env = {
     TELEGRAM_BOT_TOKEN: "test-token",
     TELEGRAM_WEBHOOK_SECRET: "test-secret",
     GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64: credentials,
     GEMINI_API_KEY: "test-key",
+    OWNER_USER_ID: "7",
     MESSAGE_MAPPINGS: {
       async get(key) { return JSON.parse(mappings.get(key) ?? "null"); },
-      async put(key, value) { mappings.set(key, value); },
+      async put(key, value, options) { mappings.set(key, value); metadata.set(key, options?.metadata); },
+      async delete(key) { mappings.delete(key); metadata.delete(key); },
+      async list({ prefix }) {
+        return { list_complete: true, keys: [...mappings.keys()].filter((key) => key.startsWith(prefix)).map((name) => ({ name, metadata: metadata.get(name) })) };
+      },
     },
   };
   t.mock.method(console, "error", () => {});
-  t.mock.method(globalThis, "fetch", async (url, options) => {
-    const body = url.includes("oauth.example") ? null : JSON.parse(options.body);
+  t.mock.method(globalThis, "fetch", async (url, options = {}) => {
+    const body = url.includes("oauth.example") || !options.body ? null : JSON.parse(options.body);
     calls.push({ url, body, options });
     if (url.includes("oauth.example")) return Response.json({ access_token: "test-access", expires_in: 3600 });
     if (url.includes("translation.googleapis.com")) {
@@ -52,14 +58,169 @@ function setup(t, { googleFails = false, aiFails = false, aiText = "AI translati
     }
     if (url.endsWith("/sendMessage")) return Response.json({ ok: true, result: { message_id: calls.length + 100 } });
     if (url.endsWith("/deleteMessage")) return Response.json({ ok: true, result: true });
+    if (url.endsWith("/getMe")) return Response.json({ ok: true, result: { username: "translator_test_bot" } });
     throw new Error(`Unexpected URL: ${url}`);
   });
   return { env, calls, mappings, sent: () => calls.filter((call) => call.url.endsWith("/sendMessage")) };
 }
 
 function update(text = "Hello") {
-  return { update_id: 1, message: { message_id: 42, chat: { id: 7 }, from: { is_bot: false }, text } };
+  return { update_id: 1, message: { message_id: 42, chat: { id: 7, type: "private" }, from: { id: 7, is_bot: false }, text } };
 }
+
+function groupUpdate(text = "Hello", senderId = 7) {
+  const incoming = update(text);
+  incoming.message.chat = { id: -10042, type: "supergroup", title: "Test group" };
+  incoming.message.from.id = senderId;
+  return incoming;
+}
+
+test("existing translation mappings never authorize a group, even for the owner", async (t) => {
+  const { env, calls, mappings } = setup(t);
+  mappings.set("-10042:42", "[123]");
+  await handleUpdate(groupUpdate(), env);
+  await handleUpdate({ edited_message: groupUpdate().message }, env);
+  assert.equal(calls.length, 0);
+});
+
+test("only the configured owner can enable a group; all members can then translate", async (t) => {
+  const { env, calls, mappings, sent } = setup(t);
+  await handleUpdate(groupUpdate("/enable", 8), env);
+  assert.equal(calls.length, 0);
+  assert.equal(mappings.size, 0);
+  await handleUpdate(groupUpdate("/enable"), env);
+  assert.equal(JSON.parse(mappings.get("approved-chat:7:-10042")).enabled, true);
+  assert.match(sent()[0].body.text, /enabled for everyone/);
+  assert.equal(calls.some((call) => call.url.includes("googleapis.com")), false);
+  await handleUpdate(groupUpdate("Hello", 8), env);
+  assert.equal(sent().length, 3);
+});
+
+test("non-owner commands cannot disable approved groups or reveal the group list", async (t) => {
+  const { env, mappings, calls } = setup(t);
+  mappings.set("approved-chat:7:-10042", '{"enabled":true}');
+  for (const text of ["/disable", "/groups", "/status", "/help"]) await handleUpdate(groupUpdate(text, 8), env);
+  assert.equal(calls.length, 0);
+  assert.ok(mappings.has("approved-chat:7:-10042"));
+});
+
+test("owner can disable a group and subsequent edits and messages spend no API quota", async (t) => {
+  const { env, mappings, calls } = setup(t);
+  mappings.set("approved-chat:7:-10042", '{"enabled":true}');
+  await handleUpdate(groupUpdate("/disable"), env);
+  const count = calls.length;
+  await handleUpdate(groupUpdate(), env);
+  await handleUpdate({ edited_message: groupUpdate().message }, env);
+  assert.equal(calls.length, count);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
+});
+
+test("private translations are owner-only and group approvals do not authorize other private chats", async (t) => {
+  const { env, calls, mappings } = setup(t);
+  const incoming = update();
+  incoming.message.chat.id = incoming.message.from.id = 8;
+  mappings.set("approved-chat:7:8", '{"enabled":true}');
+  await handleUpdate(incoming, env);
+  assert.equal(calls.length, 0);
+});
+
+test("missing or malformed owner configuration blocks every translation and approval", async (t) => {
+  const { env, calls, mappings } = setup(t);
+  mappings.set("approved-chat:7:-10042", '{"enabled":true}');
+  for (const ownerId of [undefined, "", "0", "-7", "abc", "7,8", "9007199254740992"]) {
+    env.OWNER_USER_ID = ownerId;
+    await handleUpdate(update(), env);
+    await handleUpdate(groupUpdate(), env);
+    await handleUpdate(groupUpdate("/enable"), env);
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("whoami works privately without owner setup but never claims ownership", async (t) => {
+  const { env, calls, mappings, sent } = setup(t);
+  delete env.OWNER_USER_ID;
+  await handleUpdate(update("/whoami"), env);
+  assert.equal(sent()[0].body.text, "Your Telegram user ID: 7");
+  await handleUpdate(groupUpdate("/whoami"), env);
+  await handleUpdate(groupUpdate("/enable"), env);
+  assert.equal(calls.length, 1);
+  assert.equal(mappings.size, 0);
+});
+
+test("anonymous, forwarded, edited, or bot-sent commands cannot approve a group", async (t) => {
+  const { env, calls, mappings } = setup(t);
+  const anonymous = groupUpdate("/enable");
+  anonymous.message.sender_chat = anonymous.message.chat;
+  const forwarded = groupUpdate("/enable");
+  forwarded.message.forward_origin = { type: "user" };
+  const viaBot = groupUpdate("/enable");
+  viaBot.message.via_bot = { id: 99 };
+  const fromBot = groupUpdate("/enable");
+  fromBot.message.from.is_bot = true;
+  for (const incoming of [anonymous, forwarded, viaBot, fromBot, { edited_message: groupUpdate("/enable").message }]) await handleUpdate(incoming, env);
+  assert.equal(calls.length, 0);
+  assert.equal(mappings.size, 0);
+});
+
+test("commands addressed to a different bot are ignored", async (t) => {
+  const { env, mappings, sent } = setup(t);
+  await handleUpdate(groupUpdate("/enable@another_bot"), env);
+  assert.equal(mappings.size, 0);
+  assert.equal(sent().length, 0);
+  await handleUpdate(groupUpdate("/enable@translator_test_bot"), env);
+  assert.ok(mappings.has("approved-chat:7:-10042"));
+});
+
+test("owner can privately list and revoke group approvals", async (t) => {
+  const { env, mappings, sent } = setup(t);
+  await handleUpdate(groupUpdate("/enable"), env);
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent()[1].body.text, "Test group: -10042");
+  await handleUpdate(update("/disable -10042"), env);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent().at(-1).body.text, "No approved groups.");
+});
+
+test("owner status shows disabled until explicitly enabled and approvals are scoped to the owner", async (t) => {
+  const { env, sent } = setup(t);
+  await handleUpdate(groupUpdate("/status"), env);
+  assert.match(sent().at(-1).body.text, /disabled/);
+  await handleUpdate(groupUpdate("/enable"), env);
+  await handleUpdate(groupUpdate("/status"), env);
+  assert.match(sent().at(-1).body.text, /enabled/);
+  env.OWNER_USER_ID = "8";
+  await handleUpdate(groupUpdate("/status", 8), env);
+  assert.match(sent().at(-1).body.text, /disabled/);
+});
+
+test("removal revokes approval and re-adding the bot does not approve it", async (t) => {
+  const { env, mappings, calls } = setup(t);
+  for (const status of ["left", "kicked"]) {
+    mappings.set("approved-chat:7:-10042", '{"enabled":true}');
+    await handleUpdate({ my_chat_member: { chat: groupUpdate().message.chat, new_chat_member: { status } } }, env);
+    assert.equal(mappings.has("approved-chat:7:-10042"), false);
+  }
+  await handleUpdate({ my_chat_member: { chat: groupUpdate().message.chat, new_chat_member: { status: "member" } } }, env);
+  await handleUpdate(groupUpdate(), env);
+  assert.equal(calls.length, 0);
+});
+
+test("Telegram migration moves existing approval but never approves an unapproved group", async (t) => {
+  const { env, mappings } = setup(t);
+  mappings.set("approved-chat:7:-42", '{"enabled":true}');
+  const incoming = groupUpdate();
+  delete incoming.message.text;
+  incoming.message.chat = { id: -42, type: "group", title: "Migrating group" };
+  incoming.message.migrate_to_chat_id = -10042;
+  await handleUpdate(incoming, env);
+  assert.equal(mappings.has("approved-chat:7:-42"), false);
+  assert.equal(JSON.parse(mappings.get("approved-chat:7:-10042")).enabled, true);
+  incoming.message.chat.id = -43;
+  incoming.message.migrate_to_chat_id = -10043;
+  await handleUpdate(incoming, env);
+  assert.equal(mappings.has("approved-chat:7:-10043"), false);
+});
 
 test("sends Google first then AI, with matching direction and independent replies", async (t) => {
   const { env, calls, mappings, sent } = setup(t);

@@ -26,6 +26,14 @@ jobs:
         run: npm ci
       - name: Run tests
         run: npm test
+      - name: Validate owner secret
+        env:
+          OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
+        run: |
+          if [[ ! "$OWNER_USER_ID" =~ ^[1-9][0-9]*$ ]]; then
+            echo "Configure the OWNER_USER_ID repository secret with your numeric Telegram user ID before deploying."
+            exit 1
+          fi
       - name: Discard pending Telegram updates
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -46,11 +54,13 @@ jobs:
             TELEGRAM_WEBHOOK_SECRET
             GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
             GEMINI_API_KEY
+            OWNER_USER_ID
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64 }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
       - name: Register Telegram webhook
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
@@ -60,4 +70,4 @@ jobs:
           curl --fail-with-body --silent --show-error \
             --request POST "https://api.telegram.org/bot${BOT_TOKEN}/setWebhook" \
             --header "Content-Type: application/json" \
-            --data "$(jq -n --arg url "$WORKER_URL" --arg secret "$WEBHOOK_SECRET" '{url: $url, secret_token: $secret, allowed_updates: ["message", "edited_message"], drop_pending_updates: true}')"
+            --data "$(jq -n --arg url "$WORKER_URL" --arg secret "$WEBHOOK_SECRET" '{url: $url, secret_token: $secret, allowed_updates: ["message", "edited_message", "my_chat_member"], drop_pending_updates: true}')"

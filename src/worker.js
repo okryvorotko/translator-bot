@@ -5,6 +5,7 @@ const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;
 const MAX_REPLY_CONTEXT_CHARACTERS = 1000;
 const GOOGLE_TRANSLATION_SCOPE = "https://www.googleapis.com/auth/cloud-translation";
 let cachedGoogleAccessToken;
+let cachedBotIdentity;
 
 export default {
   async fetch(request, env) {
@@ -44,16 +45,24 @@ export default {
 };
 
 export async function handleUpdate(update, env) {
+  if (await handleAccessUpdate(update, env)) return;
   const message = update.message ?? update.edited_message;
   if (!message?.text || message.from?.is_bot) return;
-
-  if (message.text === "/start" || message.text === "/help") {
-    await sendTelegramMessage(
-      env.TELEGRAM_BOT_TOKEN,
-      message.chat.id,
-      "Send a message in Thai or English. I will reply with Google and AI translations for comparison.",
-      message.message_id,
-    );
+  const ownerId = configuredOwnerId(env);
+  const isOwner = ownerId !== null && !message.sender_chat && String(message.from?.id) === ownerId;
+  if (message.text.startsWith("/")) {
+    // Editing or forwarding an old command must not change access.
+    if (update.edited_message || message.forward_origin || message.via_bot) return;
+    await handleCommand(message, env, ownerId, isOwner);
+    return;
+  }
+  if (ownerId === null) return;
+  if (message.chat.type === "private") {
+    if (!isOwner || String(message.chat.id) !== ownerId) return;
+  } else if (isGroup(message.chat)) {
+    const approval = await env.MESSAGE_MAPPINGS.get(approvalKey(ownerId, message.chat.id), "json");
+    if (approval?.enabled !== true) return;
+  } else {
     return;
   }
 
@@ -97,6 +106,117 @@ export async function handleUpdate(update, env) {
   await env.MESSAGE_MAPPINGS.put(mappingKey, JSON.stringify(translatedMessageIds), {
     expirationTtl: 60 * 60 * 24 * 30,
   });
+}
+
+function configuredOwnerId(env) {
+  const value = String(env.OWNER_USER_ID ?? "").trim();
+  return /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value)) ? value : null;
+}
+
+function isGroup(chat) {
+  return chat?.type === "group" || chat?.type === "supergroup";
+}
+
+function approvalKey(ownerId, chatId) {
+  return `approved-chat:${ownerId}:${chatId}`;
+}
+
+async function handleCommand(message, env, ownerId, isOwner) {
+  const match = /^\/([a-z_]+)(?:@([a-z0-9_]+))?(?:\s+(.*))?$/isu.exec(message.text.trim());
+  if (!match) return;
+  const [, commandName, recipient, rawArgument] = match;
+  const command = commandName.toLowerCase();
+  if (!isOwner && !(command === "whoami" && message.chat.type === "private")) return;
+  if (recipient) {
+    if (cachedBotIdentity?.token !== env.TELEGRAM_BOT_TOKEN) {
+      const response = await fetch(`${TELEGRAM_API}/bot${env.TELEGRAM_BOT_TOKEN}/getMe`);
+      const result = await response.json();
+      if (!response.ok || !result.ok || !result.result?.username) throw new Error("Cannot verify bot command recipient");
+      cachedBotIdentity = { token: env.TELEGRAM_BOT_TOKEN, username: result.result.username };
+    }
+    if (recipient.toLowerCase() !== cachedBotIdentity.username.toLowerCase()) return;
+  }
+  const argument = rawArgument?.trim();
+  const reply = (text) => sendTelegramMessage(env.TELEGRAM_BOT_TOKEN, message.chat.id, text, message.message_id);
+  // This only reveals the caller's own ID, and cannot claim ownership.
+  if (command === "whoami" && message.chat.type === "private" && !message.sender_chat && message.from?.id) {
+    await reply(`Your Telegram user ID: ${message.from.id}`);
+    return;
+  }
+  if (!isOwner) return;
+  if (command === "start" || command === "help") {
+    await reply("Send Thai or English text for Google and AI translations. Only approved groups and your private chat can translate.\n/enable — approve this group\n/disable — disable this group\n/status — check this chat\n/groups — list approved groups privately\n/disable <chat ID> — revoke a group privately\n/whoami — show your user ID privately");
+  } else if (command === "enable") {
+    if (!isGroup(message.chat) || argument) {
+      await reply("Send /enable inside the group you want to approve.");
+      return;
+    }
+    const key = approvalKey(ownerId, message.chat.id);
+    const existing = await env.MESSAGE_MAPPINGS.get(key, "json");
+    if (existing?.enabled !== true) {
+      await env.MESSAGE_MAPPINGS.put(key, JSON.stringify({ enabled: true }), {
+        metadata: { title: String(message.chat.title ?? "Group").slice(0, 150) },
+      });
+    }
+    await reply("Translation enabled for everyone in this group.");
+  } else if (command === "disable") {
+    let chatId;
+    if (isGroup(message.chat) && !argument) chatId = String(message.chat.id);
+    if (message.chat.type === "private" && /^-\d+$/.test(argument ?? "") && Number.isSafeInteger(Number(argument))) chatId = argument;
+    if (!chatId) {
+      await reply("Send /disable in a group, or /disable <chat ID> in your private chat.");
+      return;
+    }
+    await env.MESSAGE_MAPPINGS.delete(approvalKey(ownerId, chatId));
+    await reply(`Translation disabled for chat ${chatId}.`);
+  } else if (command === "status") {
+    const approval = isGroup(message.chat) ? await env.MESSAGE_MAPPINGS.get(approvalKey(ownerId, message.chat.id), "json") : null;
+    await reply(`Chat ID: ${message.chat.id}\nTranslation: ${message.chat.type === "private" || approval?.enabled === true ? "enabled" : "disabled"}`);
+  } else if (command === "groups") {
+    if (message.chat.type !== "private") {
+      await reply("Send /groups in your private chat with the bot.");
+      return;
+    }
+    const prefix = `approved-chat:${ownerId}:`;
+    let cursor;
+    let found = false;
+    do {
+      const page = await env.MESSAGE_MAPPINGS.list({ prefix, cursor });
+      const lines = page.keys.map((key) => `${key.metadata?.title ?? "Group"}: ${key.name.slice(prefix.length)}`);
+      if (lines.length) {
+        found = true;
+        for (const chunk of splitMessage(lines.join("\n"))) await reply(chunk);
+      }
+      cursor = page.list_complete ? undefined : page.cursor;
+    } while (cursor);
+    if (!found) await reply("No approved groups.");
+  }
+}
+
+async function handleAccessUpdate(update, env) {
+  const membership = update.my_chat_member;
+  const ownerId = configuredOwnerId(env);
+  if (membership) {
+    if (ownerId !== null && isGroup(membership.chat) && ["left", "kicked"].includes(membership.new_chat_member?.status)) {
+      await env.MESSAGE_MAPPINGS.delete(approvalKey(ownerId, membership.chat.id));
+    }
+    return true;
+  }
+  const message = update.message;
+  if (!message || (!message.migrate_to_chat_id && !message.migrate_from_chat_id)) return false;
+  if (ownerId !== null && isGroup(message.chat)) {
+    const oldId = message.migrate_from_chat_id ?? message.chat.id;
+    const newId = message.migrate_to_chat_id ?? message.chat.id;
+    const oldKey = approvalKey(ownerId, oldId);
+    const approval = await env.MESSAGE_MAPPINGS.get(oldKey, "json");
+    if (approval?.enabled === true) {
+      await env.MESSAGE_MAPPINGS.put(approvalKey(ownerId, newId), JSON.stringify(approval), {
+        metadata: { title: String(message.chat.title ?? "Group").slice(0, 150) },
+      });
+      await env.MESSAGE_MAPPINGS.delete(oldKey);
+    }
+  }
+  return true;
 }
 
 export function containsThai(text) {

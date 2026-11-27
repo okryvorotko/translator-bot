@@ -6,6 +6,32 @@ The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI
 
 The Worker uses Telegram webhooks, so there is no always-running server and no EC2 instance to maintain.
 
+## Owner-only access and group approval
+
+On first deployment of this version, all groups, including groups that previously used the bot, start **disabled**. Translation mappings do not grant approval. Only the Telegram account configured by numeric `OWNER_USER_ID` can approve or revoke groups. Everyone in an approved group can receive translations. Private translations are restricted to the owner; channels are ignored. Missing or invalid owner configuration disables all translations and approval commands.
+
+### Configure your owner identity
+
+1. Obtain your numeric Telegram user ID. If you do not know it, deploy this version directly with `npm run deploy` and send `/whoami` to the bot **privately** (register the webhook first if this is a new bot). This command only returns the caller's own numeric user ID; it never claims ownership. All translations remain blocked while the owner secret is absent.
+2. Add `OWNER_USER_ID` as a **GitHub Actions repository secret**, then deploy through the workflow. It uploads the value to Cloudflare as a Worker secret. For direct deployment, run `npx wrangler secret put OWNER_USER_ID` and enter your ID at the prompt. For local development, store it only in the ignored `.dev.vars` file. Never put the value in `wrangler.jsonc` or another tracked file. Use your numeric Telegram user ID, not your username, bot ID, or a group ID. The GitHub workflow checks that the secret is present and numeric before changing the deployment or webhook.
+3. In each group you want to approve, send `/enable` from that account. Anonymous admin messages, forwarded commands, and edited commands cannot approve a group. If you normally send as the group, switch to your personal account before sending the command.
+
+No existing group is automatically approved. Changing the configured owner requires fresh approval under the new owner ID. Do not change it back to an old owner ID unless you also intend to restore that owner's stored approvals.
+
+| Owner command | Where | Behavior |
+| --- | --- | --- |
+| `/enable` | Group | Approve that group for all members |
+| `/disable` | Group | Revoke that group |
+| `/status` | Group or private | Show the chat ID and access status |
+| `/groups` | Private | List approved group names and IDs |
+| `/disable <chat ID>` | Private | Revoke a group by ID without visiting it |
+| `/help` | Group or private | Show commands |
+| `/whoami` | Private | Return the sender's own user ID, even before owner setup |
+
+Commands can include `@your_bot_username`; commands addressed to another bot are ignored. Non-owner messages in unapproved chats are ignored before translation API calls, without consuming Google or Gemini quota. Non-owners cannot approve groups even if they are group administrators.
+
+Approvals are stored separately from translation mappings in the existing Workers KV namespace and survive redeployment. KV is eventually consistent: approvals, revocations, and the `/groups` list may take about 60 seconds or longer to propagate across Worker locations. Removing or banning the bot revokes approval when Telegram delivers the `my_chat_member` event; re-adding it does not approve it. Group-to-supergroup migration transfers an existing approval. Deploy the updated webhook configuration so membership events are delivered.
+
 The AI prompt uses general translation rules: interpret whole sentences and phrases, resolve word meanings from grammar, the current message, and any supplied reply context, preserve semantic relationships and tone, and avoid adding unstated details. Short or elliptical messages are interpreted using conventional conversational usage, with minimal grammatical additions and careful attention to the scope of restrictions and quantifiers. Unresolved ambiguity is preserved where possible without forcing word-for-word phrasing that changes the likely meaning. The prompt contains no case-specific examples or vocabulary exceptions.
 
 ## Prerequisites
@@ -52,6 +78,7 @@ npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
 npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put OWNER_USER_ID
 npx wrangler kv namespace create MESSAGE_MAPPINGS
 npm test
 npm run deploy
@@ -84,11 +111,13 @@ Confirm the result (do not publish this output):
 curl "https://api.telegram.org/bot<BOT_TOKEN>/getWebhookInfo"
 ```
 
-Once Telegram reports the correct URL and no error, send the bot a private message.
+Once Telegram reports the correct URL and no error, complete owner identity setup above. Then send the bot a private message from the configured owner account.
 
 ### Group chats
 
 To translate every ordinary group message, make the bot a group administrator or disable Privacy Mode via **@BotFather → Bot Settings → Group Privacy**. Telegram may require removing and re-adding the bot after changing it.
+
+You must also approve the group with `/enable` from the configured owner account. Receiving messages through Privacy Mode settings does not authorize a group.
 
 ## Automatic deployment with GitHub Actions
 
@@ -102,6 +131,7 @@ In GitHub, open **Settings → Secrets and variables → Actions** and add these
 | `CLOUDFLARE_API_TOKEN` | Token with **Account / Workers Scripts / Edit** permission |
 | `TELEGRAM_BOT_TOKEN` | Token supplied by BotFather |
 | `TELEGRAM_WEBHOOK_SECRET` | Random webhook secret generated above |
+| `OWNER_USER_ID` | Your numeric Telegram user ID; uploaded as a Cloudflare Worker secret |
 | `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64` | Base64 of the complete existing service-account JSON |
 | `GEMINI_API_KEY` | Gemini API key from the separate Free-tier project for the second translation |
 
@@ -126,6 +156,7 @@ TELEGRAM_BOT_TOKEN=...
 TELEGRAM_WEBHOOK_SECRET=...
 GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64=...
 GEMINI_API_KEY=...
+OWNER_USER_ID=...
 # Optional model override:
 GEMINI_MODEL=gemini-3.5-flash-lite
 ```
@@ -145,7 +176,8 @@ View production logs with `npx wrangler tail`.
 - Worker `401`: Telegram's registered webhook secret does not match the Worker secret.
 - Google `401`/`403`: the service-account key was disabled, Translation is not enabled, billing is disabled, or the service account lacks access.
 - AI translation unavailable: check that `GEMINI_API_KEY` is configured, the selected `GEMINI_MODEL` is accessible, the key belongs to the intended Free-tier project, and rate limits have not been exceeded. Do not enable billing to resolve a free quota error; wait for the quota to reset. AI requests time out after 20 seconds; incomplete or refused responses are treated as unavailable. Provider failures are logged without message text or API response bodies.
-- Private chat works but a group does not: check BotFather Privacy Mode or make the bot an administrator.
+- No translations: confirm `OWNER_USER_ID` is configured correctly. Private translations are owner-only. Groups need explicit approval with `/enable` from that account, including groups that worked before this version. Use `/status` as the owner to check approval, and allow time for KV propagation.
+- Approved group does not receive ordinary messages: check BotFather Privacy Mode or make the bot an administrator. After removing and re-adding it, approve the group again.
 - Pending updates or a last webhook error: inspect `getWebhookInfo` and `wrangler tail`.
 - When a message is edited, the Worker deletes both previous translations (including chunks or unavailability notices) and posts fresh Google and AI translations. The source-to-translation mapping is retained in Workers KV for 30 days. Telegram may refuse deletion of messages older than its permitted deletion window.
 
