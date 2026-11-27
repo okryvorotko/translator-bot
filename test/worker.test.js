@@ -297,7 +297,7 @@ test("Telegram migration moves existing approval but never approves an unapprove
 test("sends Google then AI in one reply, with matching translation direction", async (t) => {
   const { env, calls, mappings, sent } = setup(t);
   await handleUpdate(update("สวัสดี"), env);
-  assert.deepEqual(sent().map((call) => call.body.text), ["Google:\n\nGoogle translation\n\nAI:\n\nAI translation"]);
+  assert.deepEqual(sent().map((call) => call.body.text), ["Google:\nGoogle translation\n\nAI:\nAI translation"]);
   assert.ok(sent().every((call) => call.body.reply_parameters.message_id === 42));
   assert.equal(calls.find((call) => call.url.includes("translation.googleapis.com")).body.target, "en");
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
@@ -375,7 +375,7 @@ test("AI errors preserve Google reply and acknowledge the webhook", async (t) =>
   }), env);
   assert.equal(response.status, 200);
   assert.deepEqual(sent().map((call) => call.body.text), [
-    "Google:\n\nGoogle translation\n\nAI:\n\nTranslation unavailable. Please try again later.",
+    "Google:\nGoogle translation\n\nAI:\nTranslation unavailable. Please try again later.",
   ]);
 });
 
@@ -383,16 +383,16 @@ test("missing AI credentials still allows the Google translation", async (t) => 
   const { env, calls, sent } = setup(t);
   delete env.GEMINI_API_KEY;
   await handleUpdate(update(), env);
-  assert.match(sent()[0].body.text, /^Google:\n\nGoogle translation\n\nAI:/);
-  assert.match(sent()[0].body.text, /\n\nAI:\n\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /^Google:\nGoogle translation\n\nAI:/);
+  assert.match(sent()[0].body.text, /\n\nAI:\nTranslation unavailable/);
   assert.equal(calls.some((call) => call.url.includes("generativelanguage.googleapis.com")), false);
 });
 
 test("Google failure still allows the AI translation", async (t) => {
   const { env, sent } = setup(t, { googleFails: true });
   await handleUpdate(update(), env);
-  assert.match(sent()[0].body.text, /^Google:\n\nTranslation unavailable/);
-  assert.match(sent()[0].body.text, /\n\nAI:\n\nAI translation$/);
+  assert.match(sent()[0].body.text, /^Google:\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /\n\nAI:\nAI translation$/);
 });
 
 test("edits remove every previous reply, including chunks, and replace both translations", async (t) => {
@@ -401,7 +401,7 @@ test("edits remove every previous reply, including chunks, and replace both tran
   const previousIds = JSON.parse(mappings.get("7:42"));
   assert.equal(previousIds.length, 2);
   assert.ok(sent().every((call) => call.body.text.length <= 4096));
-  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\n\nGoogle translation\n\nAI:\n\n${"a".repeat(5000)}`);
+  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\nGoogle translation\n\nAI:\n${"a".repeat(5000)}`);
   assert.equal(sent()[0].body.reply_parameters.message_id, 42);
   assert.equal(sent()[1].body.reply_parameters, undefined);
   const original = update();
@@ -417,7 +417,7 @@ test("editing a legacy two-reply translation replaces both messages with one com
   await handleUpdate({ update_id: 2, edited_message: update().message }, env);
   assert.deepEqual(calls.filter((call) => call.url.endsWith("/deleteMessage")).map((call) => call.body.message_id), [501, 502]);
   assert.equal(sent().length, 1);
-  assert.equal(sent()[0].body.text, "Google:\n\nGoogle translation\n\nAI:\n\nAI translation");
+  assert.equal(sent()[0].body.text, "Google:\nGoogle translation\n\nAI:\nAI translation");
   assert.equal(JSON.parse(mappings.get("7:42")).length, 1);
 });
 
@@ -425,7 +425,7 @@ test("both provider failures produce one combined unavailable reply", async (t) 
   const { env, sent } = setup(t, { googleFails: true, aiFails: true });
   await handleUpdate(update(), env);
   assert.deepEqual(sent().map((call) => call.body.text), [
-    "Google:\n\nTranslation unavailable. Please try again later.\n\nAI:\n\nTranslation unavailable. Please try again later.",
+    "Google:\nTranslation unavailable. Please try again later.\n\nAI:\nTranslation unavailable. Please try again later.",
   ]);
 });
 
@@ -436,10 +436,10 @@ test("native Telegram blockquotes cover translations only and preserve literal f
   await handleUpdate(update(), env);
   assert.equal(sent().length, 1);
   const body = sent()[0].body;
-  assert.equal(body.text, `Google:\n\n${googleText}\n\nAI:\n\n${aiText}`);
+  assert.equal(body.text, `Google:\n${googleText}\n\nAI:\n${aiText}`);
   assert.deepEqual(body.entities, [
-    { type: "blockquote", offset: "Google:\n\n".length, length: googleText.length },
-    { type: "blockquote", offset: `Google:\n\n${googleText}\n\nAI:\n\n`.length, length: aiText.length },
+    { type: "blockquote", offset: "Google:\n".length, length: googleText.length },
+    { type: "blockquote", offset: `Google:\n${googleText}\n\nAI:\n`.length, length: aiText.length },
   ]);
   assert.equal(body.parse_mode, undefined);
 });
@@ -450,7 +450,7 @@ test("split blockquotes use valid per-message UTF-16 offsets and preserve all em
   const { env, sent } = setup(t, { googleText, aiText });
   await handleUpdate(update(), env);
   assert.ok(sent().length > 1);
-  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\n\n${googleText}\n\nAI:\n\n${aiText}`);
+  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\n${googleText}\n\nAI:\n${aiText}`);
   const quoted = [];
   for (const { body } of sent()) {
     assert.ok(body.text.length <= 4096);
@@ -497,8 +497,8 @@ test("Gemini timeouts preserve the Google reply without retrying", async (t) => 
     return mockedFetch(url, options);
   });
   await handleUpdate(update(), env);
-  assert.match(sent()[0].body.text, /^Google:\n\nGoogle translation\n\nAI:/);
-  assert.match(sent()[0].body.text, /\n\nAI:\n\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /^Google:\nGoogle translation\n\nAI:/);
+  assert.match(sent()[0].body.text, /\n\nAI:\nTranslation unavailable/);
   assert.equal(calls.some((call) => call.url.includes("openai")), false);
 });
 

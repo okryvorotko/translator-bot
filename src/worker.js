@@ -117,7 +117,7 @@ function formatTranslationMessages(sections) {
   for (const { label, translation } of sections) {
     if (text) text += "\n\n";
     const headerStart = text.length;
-    text += `${label}:\n\n`;
+    text += `${label}:\n`;
     headers.push({ start: headerStart, end: text.length });
     quotes.push({ offset: text.length, length: translation.length });
     text += translation;
