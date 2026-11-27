@@ -6,6 +6,8 @@ The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI
 
 The Worker uses Telegram webhooks, so there is no always-running server and no EC2 instance to maintain.
 
+The AI prompt uses general translation rules: interpret whole sentences and phrases, resolve word meanings from grammar and the current message, preserve semantic relationships and tone, and avoid adding unstated details. It preserves ambiguity where possible and uses literal wording when a more specific interpretation would require guessing. The prompt contains no case-specific examples or vocabulary exceptions.
+
 ## Prerequisites
 
 - A Telegram bot token from [@BotFather](https://t.me/BotFather).
