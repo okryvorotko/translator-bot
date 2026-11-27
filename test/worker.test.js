@@ -69,7 +69,7 @@ test("sends Google first then AI, with matching direction and independent replie
   assert.equal(calls.find((call) => call.url.includes("translation.googleapis.com")).body.target, "en");
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
   assert.match(ai.body.systemInstruction.parts[0].text, /into English/);
-  assert.deepEqual(ai.body.contents, [{ role: "user", parts: [{ text: "สวัสดี" }] }]);
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "สวัสดี" });
   assert.equal(ai.options.headers["x-goog-api-key"], "test-key");
   assert.equal(ai.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
   assert.equal(ai.body.generationConfig.maxOutputTokens, 8192);
@@ -84,6 +84,55 @@ test("translates English to Thai and allows a configured AI model", async (t) =>
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
   assert.match(ai.body.systemInstruction.parts[0].text, /into Thai/);
   assert.match(ai.url, /\/models\/custom-model:generateContent$/);
+});
+
+test("reply context goes only to Gemini in a single request, without parent metadata or nested history", async (t) => {
+  const { env, calls } = setup(t);
+  const incoming = update("เฉพาะคนค่ะ");
+  incoming.message.reply_to_message = {
+    text: "Do you mean everyone, or only certain people?",
+    from: { first_name: "Private name" },
+    reply_to_message: { text: "Older conversation" },
+  };
+  await handleUpdate(incoming, env);
+  const aiCalls = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com"));
+  assert.equal(aiCalls.length, 1);
+  assert.deepEqual(JSON.parse(aiCalls[0].body.contents[0].parts[0].text), {
+    message_to_translate: "เฉพาะคนค่ะ",
+    reply_context: incoming.message.reply_to_message.text,
+    reply_context_truncated: false,
+  });
+  assert.deepEqual(calls.find((call) => call.url.includes("translation.googleapis.com")).body,
+    { q: "เฉพาะคนค่ะ", target: "en", format: "text" });
+});
+
+test("edited replies use caption context when the parent has no text", async (t) => {
+  const { env, calls } = setup(t);
+  const incoming = update("Yes");
+  incoming.message.reply_to_message = { caption: "Is this your bag?" };
+  await handleUpdate({ update_id: 2, edited_message: incoming.message }, env);
+  const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
+  assert.equal(JSON.parse(ai.body.contents[0].parts[0].text).reply_context, "Is this your bag?");
+});
+
+test("reply context is bounded without splitting Unicode characters or changing the current message", async (t) => {
+  const { env, calls } = setup(t);
+  const parent = '😀"\n'.repeat(500);
+  await translateWithAI("Current message", "en", env, parent);
+  const input = JSON.parse(calls[0].body.contents[0].parts[0].text);
+  assert.equal(input.reply_context, Array.from(parent).slice(0, 1000).join(""));
+  assert.equal(Array.from(input.reply_context).length, 1000);
+  assert.equal(input.reply_context_truncated, true);
+  assert.equal(input.message_to_translate, "Current message");
+});
+
+test("non-text reply targets add no context", async (t) => {
+  const { env, calls } = setup(t);
+  const incoming = update();
+  incoming.message.reply_to_message = { photo: [{}] };
+  await handleUpdate(incoming, env);
+  const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "Hello" });
 });
 
 test("AI errors preserve Google reply and acknowledge the webhook", async (t) => {
