@@ -23,7 +23,7 @@ const credentials = Buffer.from(JSON.stringify({
   client_email: "test@example.com", private_key: privateKey, token_uri: "https://oauth.example/token",
 })).toString("base64");
 
-function setup(t, { googleFails = false, aiFails = false, aiText = "AI translation" } = {}) {
+function setup(t, { googleFails = false, aiFails = false, aiText = "AI translation", googleText = "Google translation" } = {}) {
   const calls = [];
   const mappings = new Map();
   const metadata = new Map();
@@ -49,7 +49,7 @@ function setup(t, { googleFails = false, aiFails = false, aiText = "AI translati
     if (url.includes("oauth.example")) return Response.json({ access_token: "test-access", expires_in: 3600 });
     if (url.includes("translation.googleapis.com")) {
       return googleFails ? Response.json({ error: { message: "unavailable" } }, { status: 503 })
-        : Response.json({ data: { translations: [{ translatedText: "Google translation" }] } });
+        : Response.json({ data: { translations: [{ translatedText: googleText }] } });
     }
     if (url.includes("generativelanguage.googleapis.com")) {
       return aiFails ? Response.json({}, { status: 429 }) : Response.json({
@@ -93,7 +93,7 @@ test("only the configured owner can enable a group; all members can then transla
   assert.match(sent()[0].body.text, /enabled for everyone/);
   assert.equal(calls.some((call) => call.url.includes("googleapis.com")), false);
   await handleUpdate(groupUpdate("Hello", 8), env);
-  assert.equal(sent().length, 3);
+  assert.equal(sent().length, 2);
 });
 
 test("non-owner commands cannot disable approved groups or reveal the group list", async (t) => {
@@ -294,10 +294,10 @@ test("Telegram migration moves existing approval but never approves an unapprove
   assert.equal(mappings.has("approved-chat:7:-10043"), false);
 });
 
-test("sends Google first then AI, with matching direction and independent replies", async (t) => {
+test("sends Google then AI in one reply, with matching translation direction", async (t) => {
   const { env, calls, mappings, sent } = setup(t);
   await handleUpdate(update("สวัสดี"), env);
-  assert.deepEqual(sent().map((call) => call.body.text), ["Google:\nGoogle translation", "AI:\nAI translation"]);
+  assert.deepEqual(sent().map((call) => call.body.text), ["Google:\n\nGoogle translation\n\nAI:\n\nAI translation"]);
   assert.ok(sent().every((call) => call.body.reply_parameters.message_id === 42));
   assert.equal(calls.find((call) => call.url.includes("translation.googleapis.com")).body.target, "en");
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
@@ -375,7 +375,7 @@ test("AI errors preserve Google reply and acknowledge the webhook", async (t) =>
   }), env);
   assert.equal(response.status, 200);
   assert.deepEqual(sent().map((call) => call.body.text), [
-    "Google:\nGoogle translation", "AI:\nTranslation unavailable. Please try again later.",
+    "Google:\n\nGoogle translation\n\nAI:\n\nTranslation unavailable. Please try again later.",
   ]);
 });
 
@@ -383,29 +383,87 @@ test("missing AI credentials still allows the Google translation", async (t) => 
   const { env, calls, sent } = setup(t);
   delete env.GEMINI_API_KEY;
   await handleUpdate(update(), env);
-  assert.equal(sent()[0].body.text, "Google:\nGoogle translation");
-  assert.match(sent()[1].body.text, /^AI:\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /^Google:\n\nGoogle translation\n\nAI:/);
+  assert.match(sent()[0].body.text, /\n\nAI:\n\nTranslation unavailable/);
   assert.equal(calls.some((call) => call.url.includes("generativelanguage.googleapis.com")), false);
 });
 
 test("Google failure still allows the AI translation", async (t) => {
   const { env, sent } = setup(t, { googleFails: true });
   await handleUpdate(update(), env);
-  assert.match(sent()[0].body.text, /^Google:\nTranslation unavailable/);
-  assert.equal(sent()[1].body.text, "AI:\nAI translation");
+  assert.match(sent()[0].body.text, /^Google:\n\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /\n\nAI:\n\nAI translation$/);
 });
 
 test("edits remove every previous reply, including chunks, and replace both translations", async (t) => {
   const { env, calls, mappings, sent } = setup(t, { aiText: "a".repeat(5000) });
   await handleUpdate(update(), env);
   const previousIds = JSON.parse(mappings.get("7:42"));
-  assert.equal(previousIds.length, 3);
+  assert.equal(previousIds.length, 2);
   assert.ok(sent().every((call) => call.body.text.length <= 4096));
+  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\n\nGoogle translation\n\nAI:\n\n${"a".repeat(5000)}`);
+  assert.equal(sent()[0].body.reply_parameters.message_id, 42);
+  assert.equal(sent()[1].body.reply_parameters, undefined);
   const original = update();
   await handleUpdate({ update_id: 2, edited_message: original.message }, env);
   assert.deepEqual(calls.filter((call) => call.url.endsWith("/deleteMessage")).map((call) => call.body.message_id), previousIds);
-  assert.equal(JSON.parse(mappings.get("7:42")).length, 3);
-  assert.equal(sent().length, 6);
+  assert.equal(JSON.parse(mappings.get("7:42")).length, 2);
+  assert.equal(sent().length, 4);
+});
+
+test("editing a legacy two-reply translation replaces both messages with one combined reply", async (t) => {
+  const { env, calls, mappings, sent } = setup(t);
+  mappings.set("7:42", "[501,502]");
+  await handleUpdate({ update_id: 2, edited_message: update().message }, env);
+  assert.deepEqual(calls.filter((call) => call.url.endsWith("/deleteMessage")).map((call) => call.body.message_id), [501, 502]);
+  assert.equal(sent().length, 1);
+  assert.equal(sent()[0].body.text, "Google:\n\nGoogle translation\n\nAI:\n\nAI translation");
+  assert.equal(JSON.parse(mappings.get("7:42")).length, 1);
+});
+
+test("both provider failures produce one combined unavailable reply", async (t) => {
+  const { env, sent } = setup(t, { googleFails: true, aiFails: true });
+  await handleUpdate(update(), env);
+  assert.deepEqual(sent().map((call) => call.body.text), [
+    "Google:\n\nTranslation unavailable. Please try again later.\n\nAI:\n\nTranslation unavailable. Please try again later.",
+  ]);
+});
+
+test("native Telegram blockquotes cover translations only and preserve literal formatting characters", async (t) => {
+  const googleText = 'Hello 😀\n<tags> & **literal** > text';
+  const aiText = 'สวัสดี\n_second line_ [link](text)';
+  const { env, sent } = setup(t, { googleText, aiText });
+  await handleUpdate(update(), env);
+  assert.equal(sent().length, 1);
+  const body = sent()[0].body;
+  assert.equal(body.text, `Google:\n\n${googleText}\n\nAI:\n\n${aiText}`);
+  assert.deepEqual(body.entities, [
+    { type: "blockquote", offset: "Google:\n\n".length, length: googleText.length },
+    { type: "blockquote", offset: `Google:\n\n${googleText}\n\nAI:\n\n`.length, length: aiText.length },
+  ]);
+  assert.equal(body.parse_mode, undefined);
+});
+
+test("split blockquotes use valid per-message UTF-16 offsets and preserve all emoji text", async (t) => {
+  const googleText = "😀".repeat(2100);
+  const aiText = "ก😀\n".repeat(1500);
+  const { env, sent } = setup(t, { googleText, aiText });
+  await handleUpdate(update(), env);
+  assert.ok(sent().length > 1);
+  assert.equal(sent().map((call) => call.body.text).join(""), `Google:\n\n${googleText}\n\nAI:\n\n${aiText}`);
+  const quoted = [];
+  for (const { body } of sent()) {
+    assert.ok(body.text.length <= 4096);
+    assert.ok(body.text.isWellFormed());
+    for (const entity of body.entities ?? []) {
+      assert.equal(entity.type, "blockquote");
+      assert.ok(entity.offset >= 0 && entity.length > 0 && entity.offset + entity.length <= body.text.length);
+      const text = body.text.slice(entity.offset, entity.offset + entity.length);
+      assert.ok(text.isWellFormed());
+      quoted.push(text);
+    }
+  }
+  assert.equal(quoted.join(""), googleText + aiText);
 });
 
 test("AI rejects incomplete, empty, and refused translations", async (t) => {
@@ -439,8 +497,8 @@ test("Gemini timeouts preserve the Google reply without retrying", async (t) => 
     return mockedFetch(url, options);
   });
   await handleUpdate(update(), env);
-  assert.equal(sent()[0].body.text, "Google:\nGoogle translation");
-  assert.match(sent()[1].body.text, /^AI:\nTranslation unavailable/);
+  assert.match(sent()[0].body.text, /^Google:\n\nGoogle translation\n\nAI:/);
+  assert.match(sent()[0].body.text, /\n\nAI:\n\nTranslation unavailable/);
   assert.equal(calls.some((call) => call.url.includes("openai")), false);
 });
 

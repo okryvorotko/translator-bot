@@ -83,30 +83,61 @@ export async function handleUpdate(update, env) {
     ["AI", () => translateWithAI(message.text, targetLanguage, env,
       message.reply_to_message?.text ?? message.reply_to_message?.caption)],
   ];
-  for (const [label, translate] of providers) {
+  const sections = await Promise.all(providers.map(async ([label, translate]) => {
     let translation;
     try {
       translation = await translate();
     } catch {
-      // Provider errors must not trigger webhook retries and duplicate the other reply.
+      // Return a partial result without retrying the whole webhook on provider errors.
       console.error(`${label} translation failed`, { updateId: update.update_id });
       translation = "Translation unavailable. Please try again later.";
     }
-    const prefix = `${label}:\n`;
-    const chunks = splitMessage(translation, MAX_TELEGRAM_MESSAGE_LENGTH - prefix.length);
-    for (let index = 0; index < chunks.length; index += 1) {
-      const sentMessage = await sendTelegramMessage(
-        env.TELEGRAM_BOT_TOKEN,
-        message.chat.id,
-        prefix + chunks[index],
-        index === 0 ? message.message_id : undefined,
-      );
-      translatedMessageIds.push(sentMessage.message_id);
-    }
+    return { label, translation };
+  }));
+  const chunks = formatTranslationMessages(sections);
+  for (let index = 0; index < chunks.length; index += 1) {
+    const sentMessage = await sendTelegramMessage(
+      env.TELEGRAM_BOT_TOKEN,
+      message.chat.id,
+      chunks[index].text,
+      index === 0 ? message.message_id : undefined,
+      chunks[index].entities,
+    );
+    translatedMessageIds.push(sentMessage.message_id);
   }
   await env.MESSAGE_MAPPINGS.put(mappingKey, JSON.stringify(translatedMessageIds), {
     expirationTtl: 60 * 60 * 24 * 30,
   });
+}
+
+function formatTranslationMessages(sections) {
+  let text = "";
+  const quotes = [];
+  const headers = [];
+  for (const { label, translation } of sections) {
+    if (text) text += "\n\n";
+    const headerStart = text.length;
+    text += `${label}:\n\n`;
+    headers.push({ start: headerStart, end: text.length });
+    quotes.push({ offset: text.length, length: translation.length });
+    text += translation;
+  }
+  const chunks = [];
+  for (let start = 0; start < text.length;) {
+    let end = Math.min(start + MAX_TELEGRAM_MESSAGE_LENGTH, text.length);
+    // Telegram entity offsets use UTF-16 units. Keep surrogate pairs intact.
+    if (end < text.length && /[\uD800-\uDBFF]/u.test(text[end - 1])) end -= 1;
+    const header = headers.find((item) => item.start < end && end <= item.end);
+    if (header && header.start > start) end = header.start;
+    const entities = quotes.flatMap((quote) => {
+      const offset = Math.max(start, quote.offset);
+      const limit = Math.min(end, quote.offset + quote.length);
+      return limit > offset ? [{ type: "blockquote", offset: offset - start, length: limit - offset }] : [];
+    });
+    chunks.push({ text: text.slice(start, end), entities });
+    start = end;
+  }
+  return chunks;
 }
 
 function configuredOwnerId(env) {
@@ -411,8 +442,9 @@ function pemToArrayBuffer(pem) {
   return Uint8Array.from(atob(base64), (character) => character.charCodeAt(0)).buffer;
 }
 
-async function sendTelegramMessage(botToken, chatId, text, replyToMessageId) {
+async function sendTelegramMessage(botToken, chatId, text, replyToMessageId, entities) {
   const body = { chat_id: chatId, text };
+  if (entities?.length) body.entities = entities;
   if (replyToMessageId !== undefined) {
     body.reply_parameters = { message_id: replyToMessageId, allow_sending_without_reply: true };
   }

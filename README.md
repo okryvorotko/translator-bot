@@ -1,6 +1,6 @@
 # Telegram Thai-English translator
 
-A Telegram bot deployed as a Cloudflare Worker. Messages containing Thai characters are translated to English; other text is translated to Thai. Each message gets two labeled replies for comparison: **Google** first, then **AI** using Gemini. Both providers translate the original text. Gemini also receives bounded context from the message being replied to when available.
+A Telegram bot deployed as a Cloudflare Worker. Messages containing Thai characters are translated to English; other text is translated to Thai. Each message gets one reply with two labeled sections for comparison: **Google** first, then **AI** using Gemini. The providers run concurrently, and the bot waits for both results before replying. Both providers translate the original text. Gemini also receives bounded context from the message being replied to when available.
 
 The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI_MODEL` in `wrangler.jsonc`. It translates only the current message, preserving tone and slang without adding explanations. For Telegram replies, the parent message text (or caption) is included as context, capped at 1,000 Unicode characters. No surrounding chat history, nested reply chain, or sender details are sent, and no additional message history is stored. Messages without a text/caption reply target have no extra context. Each translation still uses one Gemini request; the bounded context adds input tokens. Messages are sent to Google Translate and the Gemini API. Gemini free-tier content may be used to improve Google products. Use a separate Gemini project on the Free tier with no linked billing account to avoid paid Gemini usage. The bot does not enable billing or switch providers when quota is exhausted.
 
@@ -149,7 +149,7 @@ To turn the bot off, open **Actions → Turn Off Telegram Bot → Run workflow**
 
 Create or use a separate project in [Google AI Studio](https://aistudio.google.com/api-keys), confirm its billing tier is **Free**, and leave billing disabled. Add its `GEMINI_API_KEY` to the repository's GitHub Actions secrets and run **Deploy Cloudflare Worker** with these changes. For a direct deployment, run `npx wrangler secret put GEMINI_API_KEY` followed by `npm run deploy`. The existing bot token, webhook, and KV namespace are reused.
 
-Send a Thai or English message. Expect `Google:` followed by its translation in the first reply, then `AI:` followed by its translation in the second reply. Long translations may span multiple labeled messages. If a provider fails, its reply says that translation is unavailable while the other provider still runs. If the AI key is missing, Google continues working and the AI reply reports unavailability.
+Send a Thai or English message. Expect one reply containing `Google:` and a native Telegram blockquote of its translation, then `AI:` and a separate blockquote of its translation, with blank lines separating labels and translations. Formatting uses Telegram entities, so translation text containing HTML or Markdown remains literal. Combined results exceeding Telegram's 4,096-character limit are split into consecutive messages with blockquote entities adjusted for each chunk; the first replies to the source message. Emoji are kept intact and entity offsets use UTF-16 units. If a provider fails, its section says that translation is unavailable while the other result is preserved. If the AI key is missing, the Google section still works and the AI section reports unavailability.
 
 ## Local development
 
@@ -183,7 +183,7 @@ View production logs with `npx wrangler tail`.
 - No translations: confirm `OWNER_USER_ID` is configured correctly. Private translations are owner-only. Groups need explicit approval with `/enable` from that account, including groups that worked before this version. Use `/status` as the owner to check approval, and allow time for KV propagation.
 - Approved group does not receive ordinary messages: check BotFather Privacy Mode or make the bot an administrator. After removing and re-adding it, approve the group again.
 - Pending updates or a last webhook error: inspect `getWebhookInfo` and `wrangler tail`.
-- When a message is edited, the Worker deletes both previous translations (including chunks or unavailability notices) and posts fresh Google and AI translations. The source-to-translation mapping is retained in Workers KV for 30 days. Telegram may refuse deletion of messages older than its permitted deletion window.
+- When a message is edited, the Worker deletes all previous reply messages (including chunks, unavailability notices, or legacy separate Google/AI replies) and posts a fresh combined result. The source-to-translation mapping is retained in Workers KV for 30 days. Telegram may refuse deletion of messages older than its permitted deletion window.
 
 ## Removing or replacing the deployment
 
