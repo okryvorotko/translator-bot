@@ -45,10 +45,12 @@ jobs:
             TELEGRAM_BOT_TOKEN
             TELEGRAM_WEBHOOK_SECRET
             GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
+            GEMINI_API_KEY
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64 }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       - name: Register Telegram webhook
         env:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}

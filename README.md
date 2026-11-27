@@ -1,6 +1,8 @@
 # Telegram Thai-English translator
 
-A Telegram bot deployed as a Cloudflare Worker. Messages containing Thai characters are translated to English; other text is translated to Thai. The translation is posted as a reply to the original message.
+A Telegram bot deployed as a Cloudflare Worker. Messages containing Thai characters are translated to English; other text is translated to Thai. Each message gets two labeled replies for comparison: **Google** first, then **AI** using Gemini. Both providers translate the original text independently.
+
+The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI_MODEL` in `wrangler.jsonc`. It translates each message independently, preserving tone and slang without adding explanations. Chat history is not included. Messages are sent to Google Translate and the Gemini API. Gemini free-tier content may be used to improve Google products. Use a separate Gemini project on the Free tier with no linked billing account to avoid paid Gemini usage. The bot does not enable billing or switch providers when quota is exhausted.
 
 The Worker uses Telegram webhooks, so there is no always-running server and no EC2 instance to maintain.
 
@@ -9,6 +11,7 @@ The Worker uses Telegram webhooks, so there is no always-running server and no E
 - A Telegram bot token from [@BotFather](https://t.me/BotFather).
 - A Cloudflare account with a `workers.dev` subdomain enabled.
 - A Google Cloud project with billing enabled and the Cloud Translation API enabled.
+- A Gemini API key from Google AI Studio, belonging to a separate project on the Free tier with no billing account linked.
 - Node.js 22 or later for local development.
 
 ## 1. Prepare the existing Google service account
@@ -46,6 +49,7 @@ npx wrangler login
 npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
+npx wrangler secret put GEMINI_API_KEY
 npx wrangler kv namespace create MESSAGE_MAPPINGS
 npm test
 npm run deploy
@@ -97,12 +101,19 @@ In GitHub, open **Settings → Secrets and variables → Actions** and add these
 | `TELEGRAM_BOT_TOKEN` | Token supplied by BotFather |
 | `TELEGRAM_WEBHOOK_SECRET` | Random webhook secret generated above |
 | `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64` | Base64 of the complete existing service-account JSON |
+| `GEMINI_API_KEY` | Gemini API key from the separate Free-tier project for the second translation |
 
 Create the Cloudflare token from **My Profile → API Tokens → Create Token → Custom token** and limit it to the relevant account. GitHub Actions copies the runtime secrets into Cloudflare; they are never placed in `wrangler.jsonc`.
 
 To turn the bot on, open **Actions → Deploy Cloudflare Worker → Run workflow**. The action discards pending Telegram updates, obtains the deployed URL, and registers it with Telegram automatically. Messages sent while the bot is unavailable are intentionally not replayed after deployment. Review the log and check `getWebhookInfo` afterward.
 
 To turn the bot off, open **Actions → Turn Off Telegram Bot → Run workflow**. Turning it on again redeploys the Worker and restores the Telegram webhook.
+
+### Enable AI comparison on the existing bot
+
+Create or use a separate project in [Google AI Studio](https://aistudio.google.com/api-keys), confirm its billing tier is **Free**, and leave billing disabled. Add its `GEMINI_API_KEY` to the repository's GitHub Actions secrets and run **Deploy Cloudflare Worker** with these changes. For a direct deployment, run `npx wrangler secret put GEMINI_API_KEY` followed by `npm run deploy`. The existing bot token, webhook, and KV namespace are reused.
+
+Send a Thai or English message. Expect `Google:` followed by its translation in the first reply, then `AI:` followed by its translation in the second reply. Long translations may span multiple labeled messages. If a provider fails, its reply says that translation is unavailable while the other provider still runs. If the AI key is missing, Google continues working and the AI reply reports unavailability.
 
 ## Local development
 
@@ -112,6 +123,9 @@ Create an ignored `.dev.vars` file:
 TELEGRAM_BOT_TOKEN=...
 TELEGRAM_WEBHOOK_SECRET=...
 GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64=...
+GEMINI_API_KEY=...
+# Optional model override:
+GEMINI_MODEL=gemini-3.5-flash-lite
 ```
 
 Then run:
@@ -128,9 +142,10 @@ View production logs with `npx wrangler tail`.
 
 - Worker `401`: Telegram's registered webhook secret does not match the Worker secret.
 - Google `401`/`403`: the service-account key was disabled, Translation is not enabled, billing is disabled, or the service account lacks access.
+- AI translation unavailable: check that `GEMINI_API_KEY` is configured, the selected `GEMINI_MODEL` is accessible, the key belongs to the intended Free-tier project, and rate limits have not been exceeded. Do not enable billing to resolve a free quota error; wait for the quota to reset. AI requests time out after 20 seconds; incomplete or refused responses are treated as unavailable. Provider failures are logged without message text or API response bodies.
 - Private chat works but a group does not: check BotFather Privacy Mode or make the bot an administrator.
 - Pending updates or a last webhook error: inspect `getWebhookInfo` and `wrangler tail`.
-- When a message is edited, the Worker deletes its previous translated reply and posts a fresh translation. The source-to-translation mapping is retained in Workers KV for 30 days. Telegram may refuse deletion of messages older than its permitted deletion window.
+- When a message is edited, the Worker deletes both previous translations (including chunks or unavailability notices) and posts fresh Google and AI translations. The source-to-translation mapping is retained in Workers KV for 30 days. Telegram may refuse deletion of messages older than its permitted deletion window.
 
 ## Removing or replacing the deployment
 
