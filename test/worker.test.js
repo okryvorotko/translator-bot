@@ -87,7 +87,7 @@ test("only the configured owner can enable a group; all members can then transla
   const { env, calls, mappings, sent } = setup(t);
   await handleUpdate(groupUpdate("/enable", 8), env);
   assert.equal(calls.length, 0);
-  assert.equal(mappings.size, 0);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
   await handleUpdate(groupUpdate("/enable"), env);
   assert.equal(JSON.parse(mappings.get("approved-chat:7:-10042")).enabled, true);
   assert.match(sent()[0].body.text, /enabled for everyone/);
@@ -159,13 +159,13 @@ test("anonymous, forwarded, edited, or bot-sent commands cannot approve a group"
   fromBot.message.from.is_bot = true;
   for (const incoming of [anonymous, forwarded, viaBot, fromBot, { edited_message: groupUpdate("/enable").message }]) await handleUpdate(incoming, env);
   assert.equal(calls.length, 0);
-  assert.equal(mappings.size, 0);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
 });
 
 test("commands addressed to a different bot are ignored", async (t) => {
   const { env, mappings, sent } = setup(t);
   await handleUpdate(groupUpdate("/enable@another_bot"), env);
-  assert.equal(mappings.size, 0);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
   assert.equal(sent().length, 0);
   await handleUpdate(groupUpdate("/enable@translator_test_bot"), env);
   assert.ok(mappings.has("approved-chat:7:-10042"));
@@ -175,11 +175,83 @@ test("owner can privately list and revoke group approvals", async (t) => {
   const { env, mappings, sent } = setup(t);
   await handleUpdate(groupUpdate("/enable"), env);
   await handleUpdate(update("/groups"), env);
-  assert.equal(sent()[1].body.text, "Test group: -10042");
+  assert.equal(sent()[1].body.text, "[Approved] Test group: -10042");
   await handleUpdate(update("/disable -10042"), env);
   assert.equal(mappings.has("approved-chat:7:-10042"), false);
   await handleUpdate(update("/groups"), env);
-  assert.equal(sent().at(-1).body.text, "No approved groups.");
+  assert.equal(sent().at(-1).body.text, "[Not approved] Test group: -10042");
+});
+
+test("unapproved groups are discovered from non-text messages without translator calls", async (t) => {
+  const { env, calls, mappings, sent } = setup(t);
+  const incoming = groupUpdate("Hello", 8);
+  delete incoming.message.text;
+  incoming.message.photo = [{}];
+  await handleUpdate(incoming, env);
+  assert.equal(calls.length, 0);
+  assert.equal(mappings.has("approved-chat:7:-10042"), false);
+  assert.ok(mappings.has("known-group:7:-10042"));
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent()[0].body.text, "[Not approved] Test group: -10042");
+});
+
+test("membership updates discover groups and list removed and re-added groups as unapproved", async (t) => {
+  const { env, sent } = setup(t);
+  const membership = (status) => ({ my_chat_member: { chat: groupUpdate().message.chat, new_chat_member: { status } } });
+  await handleUpdate(membership("member"), env);
+  await handleUpdate(update("/groups"), env);
+  assert.match(sent().at(-1).body.text, /\[Not approved\]/);
+  await handleUpdate(groupUpdate("/enable"), env);
+  await handleUpdate(membership("left"), env);
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent().at(-1).body.text, "[Removed] Test group: -10042");
+  await handleUpdate(membership("member"), env);
+  await handleUpdate(update("/groups"), env);
+  assert.match(sent().at(-1).body.text, /\[Not approved\]/);
+});
+
+test("group discovery avoids repeated writes and updates renamed groups", async (t) => {
+  const { env, sent } = setup(t);
+  const put = t.mock.method(env.MESSAGE_MAPPINGS, "put");
+  await handleUpdate(groupUpdate("Hello", 8), env);
+  await handleUpdate(groupUpdate("Hello again", 8), env);
+  assert.equal(put.mock.callCount(), 1);
+  const renamed = groupUpdate("Hello", 8);
+  renamed.message.chat.title = "New title";
+  await handleUpdate(renamed, env);
+  assert.equal(put.mock.callCount(), 2);
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent().at(-1).body.text, "[Not approved] New title: -10042");
+});
+
+test("groups merges old approvals with discovered groups across KV pages without duplicates", async (t) => {
+  const { env, sent } = setup(t);
+  await env.MESSAGE_MAPPINGS.put("approved-chat:7:-1", '{"enabled":true}', { metadata: { title: "Old group" } });
+  await env.MESSAGE_MAPPINGS.put("known-group:7:-2", '{}', { metadata: { title: "New group", presence: "present" } });
+  await env.MESSAGE_MAPPINGS.put("known-group:7:-1", '{}', { metadata: { title: "Updated title", presence: "present" } });
+  const originalList = env.MESSAGE_MAPPINGS.list;
+  t.mock.method(env.MESSAGE_MAPPINGS, "list", async ({ prefix, cursor }) => {
+    const all = await originalList({ prefix });
+    const offset = Number(cursor ?? 0);
+    const complete = offset + 1 >= all.keys.length;
+    return { keys: all.keys.slice(offset, offset + 1), list_complete: complete, cursor: complete ? undefined : String(offset + 1) };
+  });
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent()[0].body.text, "[Approved] Updated title: -1\n[Not approved] New group: -2");
+});
+
+test("group registry remains private and does not reveal other owners' groups", async (t) => {
+  const { env, sent, mappings } = setup(t);
+  mappings.set("known-group:8:-1", '{"title":"Other owner group"}');
+  await handleUpdate(groupUpdate("Hello", 8), env);
+  const nonOwner = update("/groups");
+  nonOwner.message.from.id = nonOwner.message.chat.id = 8;
+  await handleUpdate(nonOwner, env);
+  assert.equal(sent().length, 0);
+  await handleUpdate(groupUpdate("/groups"), env);
+  assert.equal(sent().at(-1).body.text, "Send /groups in your private chat with the bot.");
+  await handleUpdate(update("/groups"), env);
+  assert.equal(sent().at(-1).body.text, "[Not approved] Test group: -10042");
 });
 
 test("owner status shows disabled until explicitly enabled and approvals are scoped to the owner", async (t) => {

@@ -23,7 +23,7 @@ No existing group is automatically approved. Changing the configured owner requi
 | `/enable` | Group | Approve that group for all members |
 | `/disable` | Group | Revoke that group |
 | `/status` | Group or private | Show the chat ID and access status |
-| `/groups` | Private | List approved group names and IDs |
+| `/groups` | Private | List all known group names, IDs, and approval/membership status |
 | `/disable <chat ID>` | Private | Revoke a group by ID without visiting it |
 | `/help` | Group or private | Show commands |
 | `/whoami` | Private | Return the sender's own user ID, even before owner setup |
@@ -31,6 +31,10 @@ No existing group is automatically approved. Changing the configured owner requi
 Commands can include `@your_bot_username`; commands addressed to another bot are ignored. Non-owner messages in unapproved chats are ignored before translation API calls, without consuming Google or Gemini quota. Non-owners cannot approve groups even if they are group administrators.
 
 Approvals are stored separately from translation mappings in the existing Workers KV namespace and survive redeployment. KV is eventually consistent: approvals, revocations, and the `/groups` list may take about 60 seconds or longer to propagate across Worker locations. Removing or banning the bot revokes approval when Telegram delivers the `my_chat_member` event; re-adding it does not approve it. Group-to-supergroup migration transfers an existing approval. Deploy the updated webhook configuration so membership events are delivered.
+
+`/groups` includes **Approved**, **Not approved**, **Removed**, and migrated groups. A separate registry records only group IDs, names, and membership/migration status when the bot receives group messages (including service or non-text messages) or membership updates. Discovery never approves a group or calls a translation API. Metadata is written only when it changes; message content and sender details are not stored in this registry. Existing approvals remain visible even before their groups are observed by this version.
+
+Telegram does not provide an endpoint to enumerate every group containing a bot. Previously unknown groups appear after a new message or membership update reaches the bot. If Privacy Mode prevents ordinary messages from reaching it, send a command explicitly addressed to the bot in that group to trigger discovery. The list reflects received updates, not a live membership audit, and is available only to the owner in a private chat.
 
 The AI prompt uses general translation rules: interpret whole sentences and phrases, resolve word meanings from grammar, the current message, and any supplied reply context, preserve semantic relationships and tone, and avoid adding unstated details. Short or elliptical messages are interpreted using conventional conversational usage, with minimal grammatical additions and careful attention to the scope of restrictions and quantifiers. Unresolved ambiguity is preserved where possible without forcing word-for-word phrasing that changes the likely meaning. The prompt contains no case-specific examples or vocabulary exceptions.
 

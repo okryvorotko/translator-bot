@@ -47,6 +47,7 @@ export default {
 export async function handleUpdate(update, env) {
   if (await handleAccessUpdate(update, env)) return;
   const message = update.message ?? update.edited_message;
+  await rememberGroup(message?.chat, env);
   if (!message?.text || message.from?.is_bot) return;
   const ownerId = configuredOwnerId(env);
   const isOwner = ownerId !== null && !message.sender_chat && String(message.from?.id) === ownerId;
@@ -121,6 +122,22 @@ function approvalKey(ownerId, chatId) {
   return `approved-chat:${ownerId}:${chatId}`;
 }
 
+async function rememberGroup(chat, env, presence = "present", migratedTo) {
+  const ownerId = configuredOwnerId(env);
+  if (ownerId === null || !isGroup(chat)) return;
+  const key = `known-group:${ownerId}:${chat.id}`;
+  const existing = await env.MESSAGE_MAPPINGS.get(key, "json");
+  const record = {
+    title: String(chat.title ?? existing?.title ?? "Group").slice(0, 150),
+    presence,
+    ...(migratedTo ? { migratedTo: String(migratedTo) } : {}),
+  };
+  // Avoid a KV write for every message; only discovery or changed metadata writes.
+  if (JSON.stringify(existing) !== JSON.stringify(record)) {
+    await env.MESSAGE_MAPPINGS.put(key, JSON.stringify(record), { metadata: record });
+  }
+}
+
 async function handleCommand(message, env, ownerId, isOwner) {
   const match = /^\/([a-z_]+)(?:@([a-z0-9_]+))?(?:\s+(.*))?$/isu.exec(message.text.trim());
   if (!match) return;
@@ -145,7 +162,7 @@ async function handleCommand(message, env, ownerId, isOwner) {
   }
   if (!isOwner) return;
   if (command === "start" || command === "help") {
-    await reply("Send Thai or English text for Google and AI translations. Only approved groups and your private chat can translate.\n/enable — approve this group\n/disable — disable this group\n/status — check this chat\n/groups — list approved groups privately\n/disable <chat ID> — revoke a group privately\n/whoami — show your user ID privately");
+    await reply("Send Thai or English text for Google and AI translations. Only approved groups and your private chat can translate.\n/enable — approve this group\n/disable — disable this group\n/status — check this chat\n/groups — list all known groups and approval status privately\n/disable <chat ID> — revoke a group privately\n/whoami — show your user ID privately");
   } else if (command === "enable") {
     if (!isGroup(message.chat) || argument) {
       await reply("Send /enable inside the group you want to approve.");
@@ -177,19 +194,29 @@ async function handleCommand(message, env, ownerId, isOwner) {
       await reply("Send /groups in your private chat with the bot.");
       return;
     }
-    const prefix = `approved-chat:${ownerId}:`;
-    let cursor;
-    let found = false;
-    do {
-      const page = await env.MESSAGE_MAPPINGS.list({ prefix, cursor });
-      const lines = page.keys.map((key) => `${key.metadata?.title ?? "Group"}: ${key.name.slice(prefix.length)}`);
-      if (lines.length) {
-        found = true;
-        for (const chunk of splitMessage(lines.join("\n"))) await reply(chunk);
-      }
-      cursor = page.list_complete ? undefined : page.cursor;
-    } while (cursor);
-    if (!found) await reply("No approved groups.");
+    const groups = new Map();
+    // Include existing approvals even if this version has not seen the group yet.
+    for (const prefix of [`approved-chat:${ownerId}:`, `known-group:${ownerId}:`]) {
+      let cursor;
+      do {
+        const page = await env.MESSAGE_MAPPINGS.list({ prefix, cursor });
+        for (const key of page.keys) groups.set(key.name.slice(prefix.length), key.metadata ?? {});
+        cursor = page.list_complete ? undefined : page.cursor;
+      } while (cursor);
+    }
+    if (!groups.size) {
+      await reply("No known groups yet. Groups appear after the bot receives a message or membership update from them.");
+      return;
+    }
+    const lines = [];
+    for (const [chatId, group] of groups) {
+      const approval = await env.MESSAGE_MAPPINGS.get(approvalKey(ownerId, chatId), "json");
+      const status = group.presence === "removed" ? "Removed"
+        : group.presence === "migrated" ? `Migrated to ${group.migratedTo}`
+        : approval?.enabled === true ? "Approved" : "Not approved";
+      lines.push(`[${status}] ${group.title ?? "Group"}: ${chatId}`);
+    }
+    for (const chunk of splitMessage(lines.join("\n"))) await reply(chunk);
   }
 }
 
@@ -197,7 +224,9 @@ async function handleAccessUpdate(update, env) {
   const membership = update.my_chat_member;
   const ownerId = configuredOwnerId(env);
   if (membership) {
-    if (ownerId !== null && isGroup(membership.chat) && ["left", "kicked"].includes(membership.new_chat_member?.status)) {
+    const removed = ["left", "kicked"].includes(membership.new_chat_member?.status);
+    await rememberGroup(membership.chat, env, removed ? "removed" : "present");
+    if (ownerId !== null && isGroup(membership.chat) && removed) {
       await env.MESSAGE_MAPPINGS.delete(approvalKey(ownerId, membership.chat.id));
     }
     return true;
@@ -207,6 +236,8 @@ async function handleAccessUpdate(update, env) {
   if (ownerId !== null && isGroup(message.chat)) {
     const oldId = message.migrate_from_chat_id ?? message.chat.id;
     const newId = message.migrate_to_chat_id ?? message.chat.id;
+    await rememberGroup({ ...message.chat, id: oldId }, env, "migrated", newId);
+    await rememberGroup({ ...message.chat, id: newId, type: "supergroup" }, env);
     const oldKey = approvalKey(ownerId, oldId);
     const approval = await env.MESSAGE_MAPPINGS.get(oldKey, "json");
     if (approval?.enabled === true) {
