@@ -159,6 +159,8 @@ In GitHub, open **Settings → Secrets and variables → Actions** and add these
 
 Create the Cloudflare token from **My Profile → API Tokens → Create Token → Custom token** and limit it to the relevant account. GitHub Actions copies the runtime secrets into Cloudflare; they are never placed in `wrangler.jsonc`.
 
+The workflow deploys the Worker configuration **before** uploading secrets, then registers the Telegram webhook only after both steps succeed. `keep_vars: false` removes obsolete plain variables during deployment while preserving existing secrets. This order allows a former plain variable such as `GEMINI_PROJECT_ID` to become a secret without Cloudflare's "Binding name already in use" error. Secret JSON is piped directly to Wrangler and is not printed in the workflow logs.
+
 To turn the bot on, open **Actions → Deploy Cloudflare Worker → Run workflow**. The action discards pending Telegram updates, obtains the deployed URL, and registers it with Telegram automatically. Messages sent while the bot is unavailable are intentionally not replayed after deployment. Review the log and check `getWebhookInfo` afterward.
 
 To turn the bot off, open **Actions → Turn Off Telegram Bot → Run workflow**. Turning it on again redeploys the Worker and restores the Telegram webhook.

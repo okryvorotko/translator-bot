@@ -4,6 +4,7 @@
 	"main": "src/worker.js",
 	"compatibility_date": "2026-08-20",
 	"workers_dev": true,
+	"keep_vars": false,
 	"vars": {
 		"GEMINI_MODEL": "gemini-3.5-flash-lite"
 	},
