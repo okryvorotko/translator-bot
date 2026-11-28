@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pacificDayStart, readGeminiQuota } from "../src/quota.js";
+import { pacificDayStart, readGeminiQuota, QuotaMonitoringError } from "../src/quota.js";
 
 const now = new Date("2026-11-28T12:00:00Z");
 const label = "GenerateRequestsPerDayPerProjectPerModel-FreeTier";
@@ -60,4 +60,24 @@ test("missing, stale, malformed, or conflicting limit metrics are rejected", asy
 test("monitoring permission errors do not become a fabricated quota balance", async (t) => {
   t.mock.method(globalThis, "fetch", async () => Response.json({}, { status: 403 }));
   await assert.rejects(readGeminiQuota("gemini-project", "gemini-3.5-flash-lite", "token", now), /403/);
+});
+
+test("monitoring errors distinguish IAM, disabled API, and billing without echoing API response text", async (t) => {
+  for (const [reason, expectedCode] of [
+    [undefined, "MONITORING_PERMISSION_DENIED"],
+    ["SERVICE_DISABLED", "MONITORING_API_DISABLED"],
+    ["BILLING_DISABLED", "MONITORING_REQUIRES_BILLING"],
+  ]) {
+    t.mock.method(globalThis, "fetch", async () => Response.json({
+      error: { message: "raw private diagnostic content", details: reason ? [{ reason }] : [] },
+    }, { status: 403 }));
+    await assert.rejects(readGeminiQuota("gemini-project", "gemini-3.5-flash-lite", "token", now), (error) => {
+      assert.ok(error instanceof QuotaMonitoringError);
+      assert.equal(error.code, expectedCode);
+      assert.equal(error.status, 403);
+      assert.doesNotMatch(error.message, /raw private/);
+      return true;
+    });
+    t.mock.restoreAll();
+  }
 });

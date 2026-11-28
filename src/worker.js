@@ -1,4 +1,4 @@
-import { readGeminiQuota } from "./quota.js";
+import { QuotaMonitoringError, readGeminiQuota } from "./quota.js";
 
 const TELEGRAM_API = "https://api.telegram.org";
 const GOOGLE_TRANSLATE_API = "https://translation.googleapis.com/language/translate/v2";
@@ -218,9 +218,14 @@ async function handleCommand(message, env, ownerId, isOwner) {
         report += `Reported used today: ${quota.used}\nEstimated remaining: ${quota.remaining}\nUsage data through: ${observed} (Bangkok)`;
       }
       report += "\nResets at midnight Pacific time. Google metrics can lag by several minutes; recent requests may be missing. This is project-wide daily usage, not a guarantee of per-minute capacity.";
-    } catch {
-      console.error("Gemini quota monitoring unavailable");
-      report = "Quota unavailable. Check GEMINI_PROJECT_ID, Cloud Monitoring API access, and the service account's Monitoring Viewer role on the Gemini project. Google may not expose these metrics for your project. Do not enable billing to resolve this; check AI Studio instead. No remaining balance has been assumed.";
+    } catch (error) {
+      console.error("Gemini quota monitoring unavailable", {
+        code: error instanceof QuotaMonitoringError ? error.code : "QUOTA_DATA_UNAVAILABLE",
+        status: error instanceof QuotaMonitoringError ? error.status : undefined,
+      });
+      report = error instanceof QuotaMonitoringError
+        ? `Quota unavailable. ${error.message}\nNo remaining balance has been assumed.`
+        : "Quota unavailable. Check GEMINI_PROJECT_ID, Cloud Monitoring API access, and the service account's Monitoring Viewer role on the Gemini project. Google may not expose these metrics for your project. Do not enable billing to resolve this; check AI Studio instead. No remaining balance has been assumed.";
     }
     await reply(report);
   } else if (command === "enable") {

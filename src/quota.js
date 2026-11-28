@@ -1,5 +1,13 @@
 const REQUEST_METRIC = "generativelanguage.googleapis.com/quota/generate_content_free_tier_requests";
 
+export class QuotaMonitoringError extends Error {
+  constructor(code, status, message) {
+    super(message);
+    this.code = code;
+    this.status = status;
+  }
+}
+
 // Daily Gemini quotas reset at midnight in America/Los_Angeles, including DST.
 export function pacificDayStart(now) {
   const formatter = new Intl.DateTimeFormat("en-US", {
@@ -29,7 +37,26 @@ async function readSeries(project, token, filter, start, end) {
     const response = await fetch(url.toString(), {
       headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
     });
-    if (!response.ok) throw new Error(`Monitoring request failed (${response.status})`);
+    if (!response.ok) {
+      const errorBody = await response.json().catch(() => ({}));
+      const reasons = new Set((errorBody.error?.details ?? []).map((detail) => detail.reason));
+      let code = "MONITORING_UNAVAILABLE";
+      let message = `Google Monitoring returned HTTP ${response.status}. Try again later or check AI Studio.`;
+      if (reasons.has("BILLING_DISABLED") || reasons.has("BILLING_NOT_ACTIVE")) {
+        code = "MONITORING_REQUIRES_BILLING";
+        message = "Google requires billing for this Monitoring request. Keep billing disabled and use AI Studio; live quota reporting is unavailable for this project.";
+      } else if (reasons.has("SERVICE_DISABLED")) {
+        code = "MONITORING_API_DISABLED";
+        message = "Cloud Monitoring API is disabled for the request's project. Enable it only if available without enabling billing; otherwise use AI Studio.";
+      } else if (response.status === 403) {
+        code = "MONITORING_PERMISSION_DENIED";
+        message = "Google Monitoring returned 403 Permission Denied. Check the Gemini project ID and grant the bot's Google service account Monitoring Viewer on that project (not only the Google Translate project).";
+      } else if (response.status === 401) {
+        code = "MONITORING_AUTH_FAILED";
+        message = "Google Monitoring rejected the service-account authentication (401). Check the bot's Google service-account credentials.";
+      }
+      throw new QuotaMonitoringError(code, response.status, message);
+    }
     const data = await response.json();
     if (data.executionErrors?.length) throw new Error("Incomplete monitoring response");
     series.push(...(data.timeSeries ?? []));
