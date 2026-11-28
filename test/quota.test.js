@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { pacificDayStart, readGeminiQuota, QuotaMonitoringError } from "../src/quota.js";
+import { pacificDayStart, readGeminiQuota, readGeminiTokenQuota, QuotaMonitoringError } from "../src/quota.js";
 
 const now = new Date("2026-11-28T12:00:00Z");
 const label = "GenerateRequestsPerDayPerProjectPerModel-FreeTier";
@@ -95,4 +95,58 @@ test("monitoring errors distinguish IAM, disabled API, and billing without echoi
     });
     t.mock.restoreAll();
   }
+});
+
+const minuteLabel = "GenerateContentInputTokensPerModelPerMinute-FreeTier";
+const dayLabel = "GenerateContentInputTokensPerModelPerDay-FreeTier";
+const tokenLimit = (name, value) => ({ metric: { labels: { limit_name: name } }, points: [point(value)] });
+const tokenUsage = (name, points) => ({ metric: { labels: { limit_name: name } }, metricKind: "DELTA", points });
+
+test("token report distinguishes per-minute headroom from daily usage and handles unlimited int64", async (t) => {
+  t.mock.method(globalThis, "fetch", async (rawUrl) => {
+    const url = new URL(rawUrl);
+    if (url.searchParams.get("filter").includes('/limit"')) return Response.json({ timeSeries: [
+      tokenLimit(minuteLabel, 250000), tokenLimit(dayLabel, "9223372036854775807"),
+    ] });
+    if (url.searchParams.has("aggregation.alignmentPeriod")) {
+      assert.equal(url.searchParams.get("aggregation.alignmentPeriod"), "60s");
+      assert.equal(url.searchParams.get("aggregation.perSeriesAligner"), "ALIGN_SUM");
+    }
+    assert.equal(url.searchParams.get("interval.startTime"), "2026-11-28T08:00:00.000Z");
+    return Response.json({ timeSeries: [
+      tokenUsage(minuteLabel, [point(200), point(900, "2026-11-28T11:59:00Z")]),
+      tokenUsage(minuteLabel, [point(100)]),
+      tokenUsage(dayLabel, [point(1000), point(500)]),
+    ] });
+  });
+  const report = await readGeminiTokenQuota("gemini-project", "gemini-3.5-flash-lite", "token", now);
+  assert.equal(report.perMinute.limit, 250000);
+  assert.equal(report.perMinute.used, 300);
+  assert.equal(report.perMinute.remaining, 249700);
+  assert.equal(report.perDay.unlimited, true);
+  assert.equal(report.perDay.limit, null);
+  assert.equal(report.perDay.used, 1500);
+  assert.equal(report.perDay.remaining, null);
+});
+
+test("missing token usage is unknown and a missing daily token limit is not inferred", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => Response.json({ timeSeries: url.includes("%2Flimit") ? [tokenLimit(minuteLabel, 250000)] : [] }));
+  const report = await readGeminiTokenQuota("gemini-project", "gemini-3.5-flash-lite", "token", now);
+  assert.equal(report.perMinute.used, null);
+  assert.equal(report.perMinute.remaining, null);
+  assert.equal(report.perDay, null);
+});
+
+test("finite daily token caps calculate remaining from daily usage only", async (t) => {
+  t.mock.method(globalThis, "fetch", async (url) => Response.json({ timeSeries: url.includes("%2Flimit")
+    ? [tokenLimit(dayLabel, 10000)] : [tokenUsage(dayLabel, [point(400), point(600)])] }));
+  const report = await readGeminiTokenQuota("gemini-project", "gemini-3.5-flash-lite", "token", now);
+  assert.equal(report.perDay.remaining, 9000);
+  assert.equal(report.perMinute, null);
+});
+
+test("absent token limits report unavailable rather than using a hard-coded allowance", async (t) => {
+  t.mock.method(globalThis, "fetch", async () => Response.json({}));
+  await assert.rejects(readGeminiTokenQuota("gemini-project", "gemini-3.5-flash-lite", "token", now),
+    (error) => error instanceof QuotaMonitoringError && error.code === "TOKEN_QUOTA_MISSING");
 });

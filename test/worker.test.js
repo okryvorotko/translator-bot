@@ -171,7 +171,14 @@ test("quota reads monitoring metrics with its own OAuth scope and reports estima
       scopes.push(JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString()).scope);
     }
     if (url.includes("monitoring.googleapis.com")) {
-      const isLimit = new URL(url).searchParams.get("filter").includes('/limit"');
+      const filter = new URL(url).searchParams.get("filter");
+      const isLimit = filter.includes('/limit"');
+      if (filter.includes("input_token_count")) return Response.json({ timeSeries: [
+        { metric: { labels: { limit_name: "GenerateContentInputTokensPerModelPerMinute-FreeTier" } }, metricKind: isLimit ? "GAUGE" : "DELTA",
+          points: [{ value: { int64Value: isLimit ? "250000" : "634" }, interval: { endTime: new Date().toISOString() } }] },
+        { metric: { labels: { limit_name: "GenerateContentInputTokensPerModelPerDay-FreeTier" } }, metricKind: isLimit ? "GAUGE" : "DELTA",
+          points: [{ value: { int64Value: isLimit ? "9223372036854775807" : "1500" }, interval: { endTime: new Date().toISOString() } }] },
+      ] });
       return Response.json({ timeSeries: [{
         metric: { labels: { limit_name: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" } },
         metricKind: isLimit ? "GAUGE" : "DELTA",
@@ -185,6 +192,10 @@ test("quota reads monitoring metrics with its own OAuth scope and reports estima
   assert.match(sent()[0].body.text, /Reported daily limit: 500/);
   assert.match(sent()[0].body.text, /Reported used today: 75/);
   assert.match(sent()[0].body.text, /Estimated remaining: 425/);
+  assert.match(sent()[0].body.text, /Per-minute token limit: 250,000/);
+  assert.match(sent()[0].body.text, /Latest reported minute: 634 input tokens/);
+  assert.match(sent()[0].body.text, /Daily token limit: no finite cap reported/);
+  assert.match(sent()[0].body.text, /Reported used today: 1,500 input tokens/);
   assert.equal(calls.some((call) => call.url.includes("translation.googleapis.com") || call.url.includes("generativelanguage.googleapis.com")), false);
 });
 

@@ -1,4 +1,5 @@
 const REQUEST_METRIC = "generativelanguage.googleapis.com/quota/generate_content_free_tier_requests";
+const TOKEN_METRIC = "generativelanguage.googleapis.com/quota/generate_content_free_tier_input_token_count";
 const LIMIT_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 
 export class QuotaMonitoringError extends Error {
@@ -26,7 +27,7 @@ export function pacificDayStart(now) {
   return new Date(result);
 }
 
-async function readSeries(project, token, filter, start, end) {
+async function readSeries(project, token, filter, start, end, alignMinute = false) {
   const series = [];
   let pageToken;
   do {
@@ -34,6 +35,7 @@ async function readSeries(project, token, filter, start, end) {
     url.search = new URLSearchParams({
       filter, "interval.startTime": start.toISOString(), "interval.endTime": end.toISOString(),
       view: "FULL", pageSize: "10000", ...(pageToken ? { pageToken } : {}),
+      ...(alignMinute ? { "aggregation.alignmentPeriod": "60s", "aggregation.perSeriesAligner": "ALIGN_SUM" } : {}),
     }).toString();
     const response = await fetch(url.toString(), {
       headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
@@ -64,6 +66,53 @@ async function readSeries(project, token, filter, start, end) {
     pageToken = data.nextPageToken;
   } while (pageToken);
   return series;
+}
+
+export async function readGeminiTokenQuota(project, model, token, now = new Date()) {
+  if (!/^(?:[a-z][a-z0-9-]{4,61}[a-z0-9]|\d+)$/.test(project) || !/^[a-zA-Z0-9._-]+$/.test(model)) {
+    throw new Error("Invalid Gemini project or model");
+  }
+  const filter = ` AND metric.labels.model = "${model}"`;
+  const limits = await readSeries(project, token, `metric.type = "${TOKEN_METRIC}/limit"${filter}`,
+    new Date(now.getTime() - LIMIT_LOOKBACK_MS), now);
+  const readLimit = (period) => {
+    const series = limits.filter((item) => period.test(item.metric?.labels?.limit_name ?? ""));
+    if (!series.length) return null;
+    const names = [...new Set(series.map((item) => item.metric.labels.limit_name))];
+    if (names.length !== 1) throw new Error("Conflicting token quota definitions");
+    const points = series.map((item) => item.points?.[0]);
+    if (points.some((point) => !point || !Number.isFinite(Date.parse(point.interval?.endTime))
+      || now.getTime() - Date.parse(point.interval.endTime) > LIMIT_LOOKBACK_MS)) throw new Error("Missing token limit timestamp");
+    const values = points.map((point) => String(point.value?.int64Value ?? point.value?.doubleValue));
+    if (new Set(values).size !== 1) throw new Error("Conflicting token quota limits");
+    // Google represents an unlimited quota with the maximum signed int64.
+    const unlimited = values[0] === "9223372036854775807";
+    const limit = unlimited ? null : numericValue(points[0]);
+    return { limit, unlimited, limitName: names[0], limitObservedAt: new Date(Math.min(...points.map((point) => Date.parse(point.interval.endTime)))), used: null, remaining: null, observedAt: null };
+  };
+  const perMinute = readLimit(/PerMinute/i);
+  const perDay = readLimit(/PerDay/i);
+  if (!perMinute && !perDay) throw new QuotaMonitoringError("TOKEN_QUOTA_MISSING", undefined, "Google returned no input-token limit samples for this model.");
+  const usageFilter = `metric.type = "${TOKEN_METRIC}/usage"${filter}`;
+  const [dailyUsage, minuteUsage] = await Promise.all([
+    perDay ? readSeries(project, token, usageFilter, pacificDayStart(now), now) : [],
+    perMinute ? readSeries(project, token, usageFilter, pacificDayStart(now), now, true) : [],
+  ]);
+  for (const [period, latestOnly] of [[perMinute, true], [perDay, false]]) {
+    if (!period) continue;
+    const relevant = (latestOnly ? minuteUsage : dailyUsage).filter((series) => series.metric?.labels?.limit_name === period.limitName);
+    if (relevant.some((series) => series.metricKind !== "DELTA")) throw new Error("Unexpected token usage metric type");
+    const points = relevant.flatMap((series) => series.points ?? []);
+    if (!points.length) continue;
+    const timestamps = points.map((point) => Date.parse(point.interval?.endTime));
+    if (timestamps.some((time) => !Number.isFinite(time))) throw new Error("Invalid token usage timestamp");
+    const latest = Math.max(...timestamps);
+    const selected = latestOnly ? points.filter((point) => Date.parse(point.interval.endTime) === latest) : points;
+    period.used = selected.reduce((total, point) => total + numericValue(point), 0);
+    period.remaining = period.unlimited ? null : Math.max(0, period.limit - period.used);
+    period.observedAt = new Date(latest);
+  }
+  return { perMinute, perDay };
 }
 
 function numericValue(point) {

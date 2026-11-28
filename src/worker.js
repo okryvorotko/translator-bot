@@ -1,4 +1,4 @@
-import { QuotaMonitoringError, readGeminiQuota } from "./quota.js";
+import { QuotaMonitoringError, readGeminiQuota, readGeminiTokenQuota } from "./quota.js";
 
 const TELEGRAM_API = "https://api.telegram.org";
 const GOOGLE_TRANSLATE_API = "https://translation.googleapis.com/language/translate/v2";
@@ -218,7 +218,32 @@ async function handleCommand(message, env, ownerId, isOwner) {
         const observed = formatTime(quota.observedAt);
         report += `Reported used today: ${quota.used}\nEstimated remaining: ${quota.remaining}\nUsage data through: ${observed} (Bangkok)`;
       }
-      report += "\nResets at midnight Pacific time. Limit samples may be older than usage samples; limits may have changed since last observed. Google metrics can lag by several minutes; recent requests may be missing. This is project-wide daily usage, not a guarantee of per-minute capacity.";
+      try {
+        const tokens = await readGeminiTokenQuota(String(env.GEMINI_PROJECT_ID), model, token);
+        report += "\n\nInput tokens";
+        for (const [period, label, usageLabel] of [
+          [tokens.perMinute, "Per-minute", "Latest reported minute"],
+          [tokens.perDay, "Daily", "Reported used today"],
+        ]) {
+          if (!period) {
+            report += `\n${label} token limit / usage: unavailable`;
+            continue;
+          }
+          report += `\n${label} token limit: ${period.unlimited ? "no finite cap reported" : period.limit.toLocaleString("en-US")}`;
+          report += `\nToken limit last observed: ${formatTime(period.limitObservedAt)} (Bangkok)`;
+          if (period.used === null) {
+            report += `\n${usageLabel}: unknown (no usage data)`;
+          } else {
+            report += `\n${usageLabel}: ${period.used.toLocaleString("en-US")} input tokens`;
+            if (!period.unlimited) report += `\nEstimated ${label.toLowerCase()} tokens remaining: ${period.remaining.toLocaleString("en-US")}`;
+            report += `\nToken usage data through: ${formatTime(period.observedAt)} (Bangkok)`;
+          }
+        }
+        report += "\nPer-minute figures refer to that reported minute, not live available capacity. Input tokens include instructions and reply context; output tokens are not included in this input-token quota.";
+      } catch (error) {
+        report += `\n\nInput-token quota / usage unavailable. ${error instanceof QuotaMonitoringError ? error.message : "Google did not return usable token metrics."}`;
+      }
+      report += "\n\nDaily counters reset at midnight Pacific time. Limit samples may be older than usage samples; limits may have changed since last observed. Google metrics can lag by several minutes; recent requests may be missing. Figures are project-wide estimates, not a guarantee a request will succeed.";
     } catch (error) {
       console.error("Gemini quota monitoring unavailable", {
         code: error instanceof QuotaMonitoringError ? error.code : "QUOTA_DATA_UNAVAILABLE",

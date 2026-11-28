@@ -24,7 +24,7 @@ No existing group is automatically approved. Changing the configured owner requi
 | `/disable` | Group | Revoke that group |
 | `/status` | Group or private | Show the chat ID and access status |
 | `/groups` | Private | List all known group names, IDs, and approval/membership status |
-| `/quota` | Private | Read Gemini's daily free-tier limit and usage from Cloud Monitoring |
+| `/quota` | Private | Read Gemini request and input-token limits and usage from Cloud Monitoring |
 | `/disable <chat ID>` | Private | Revoke a group by ID without visiting it |
 | `/help` | Group or private | Show commands |
 | `/whoami` | Private | Return the sender's own user ID, even before owner setup |
@@ -39,7 +39,7 @@ Telegram does not provide an endpoint to enumerate every group containing a bot.
 
 ### Gemini quota reporting
 
-`/quota` is owner-only and private-only. It reads Google's project-wide daily free-tier request limit and usage for `GEMINI_MODEL` through Cloud Monitoring, then calculates estimated remaining requests. It does not generate a Gemini response or consume a translation request. Per-minute request/token capacity is not included in this report.
+`/quota` is owner-only and private-only. It reads Google's project-wide daily free-tier request limit and usage for `GEMINI_MODEL` through Cloud Monitoring, then calculates estimated remaining requests. Minute token usage is aligned to 60-second intervals and combined across methods for the same interval; daily token usage is summed separately without double-counting minute quota series. It does not generate a Gemini response or consume a translation request. It also reports the input-token per-minute limit, usage in the latest reported minute, and input-token usage today. Daily token limits are shown when Google exposes them; Google's maximum-int64 unlimited value is displayed as "no finite cap reported" rather than as an inaccurate rounded number. Historical minute usage/headroom is labeled with its timestamp, not presented as live available capacity. Daily token usage is never subtracted from a per-minute allowance. Input tokens include instructions, the message, and reply context; generated output tokens are not included in this input-token quota. Missing token metrics do not hide an otherwise valid request report.
 
 Setup:
 
