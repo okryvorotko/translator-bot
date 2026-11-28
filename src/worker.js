@@ -1,10 +1,12 @@
+import { readGeminiQuota } from "./quota.js";
+
 const TELEGRAM_API = "https://api.telegram.org";
 const GOOGLE_TRANSLATE_API = "https://translation.googleapis.com/language/translate/v2";
 const GEMINI_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;
 const MAX_REPLY_CONTEXT_CHARACTERS = 1000;
 const GOOGLE_TRANSLATION_SCOPE = "https://www.googleapis.com/auth/cloud-translation";
-let cachedGoogleAccessToken;
+const cachedGoogleAccessTokens = new Map();
 let cachedBotIdentity;
 
 export default {
@@ -193,7 +195,34 @@ async function handleCommand(message, env, ownerId, isOwner) {
   }
   if (!isOwner) return;
   if (command === "start" || command === "help") {
-    await reply("Send Thai or English text for Google and AI translations. Only approved groups and your private chat can translate.\n/enable — approve this group\n/disable — disable this group\n/status — check this chat\n/groups — list all known groups and approval status privately\n/disable <chat ID> — revoke a group privately\n/whoami — show your user ID privately");
+    await reply("Send Thai or English text for Google and AI translations. Only approved groups and your private chat can translate.\n/enable — approve this group\n/disable — disable this group\n/status — check this chat\n/groups — list all known groups and approval status privately\n/quota — check Gemini daily quota privately\n/disable <chat ID> — revoke a group privately\n/whoami — show your user ID privately");
+  } else if (command === "quota") {
+    if (message.chat.type !== "private") {
+      await reply("Send /quota in your private chat with the bot.");
+      return;
+    }
+    if (!env.GEMINI_PROJECT_ID) {
+      await reply("Quota reporting needs GEMINI_PROJECT_ID and Monitoring Viewer access for the bot's Google service account on that project. Keep Gemini billing disabled.");
+      return;
+    }
+    let report;
+    try {
+      const token = await getGoogleAccessToken(env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64, "https://www.googleapis.com/auth/monitoring.read");
+      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+      const quota = await readGeminiQuota(String(env.GEMINI_PROJECT_ID), model, token);
+      report = `Gemini quota — ${model}\nDaily limit: ${quota.limit} requests\n`;
+      if (quota.used === null) {
+        report += "Used / remaining: unknown (Google has not returned usage data).";
+      } else {
+        const observed = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short" }).format(quota.observedAt);
+        report += `Reported used today: ${quota.used}\nEstimated remaining: ${quota.remaining}\nUsage data through: ${observed} (Bangkok)`;
+      }
+      report += "\nResets at midnight Pacific time. Google metrics can lag by several minutes; recent requests may be missing. This is project-wide daily usage, not a guarantee of per-minute capacity.";
+    } catch {
+      console.error("Gemini quota monitoring unavailable");
+      report = "Quota unavailable. Check GEMINI_PROJECT_ID, Cloud Monitoring API access, and the service account's Monitoring Viewer role on the Gemini project. Google may not expose these metrics for your project. Do not enable billing to resolve this; check AI Studio instead. No remaining balance has been assumed.";
+    }
+    await reply(report);
   } else if (command === "enable") {
     if (!isGroup(message.chat) || argument) {
       await reply("Send /enable inside the group you want to approve.");
@@ -361,9 +390,10 @@ async function translateText(text, targetLanguage, encodedCredentials) {
   return decodeHtmlEntities(translatedText);
 }
 
-async function getGoogleAccessToken(encodedCredentials) {
+async function getGoogleAccessToken(encodedCredentials, scope = GOOGLE_TRANSLATION_SCOPE) {
   const now = Math.floor(Date.now() / 1000);
-  if (cachedGoogleAccessToken?.expiresAt > now + 60) return cachedGoogleAccessToken.value;
+  const cached = cachedGoogleAccessTokens.get(scope);
+  if (cached?.credentials === encodedCredentials && cached.expiresAt > now + 60) return cached.value;
 
   let credentials;
   try {
@@ -378,7 +408,7 @@ async function getGoogleAccessToken(encodedCredentials) {
   const header = encodeBase64Url(JSON.stringify({ alg: "RS256", typ: "JWT" }));
   const claims = encodeBase64Url(JSON.stringify({
     iss: credentials.client_email,
-    scope: GOOGLE_TRANSLATION_SCOPE,
+    scope,
     aud: credentials.token_uri,
     iat: now,
     exp: now + 3600,
@@ -411,11 +441,12 @@ async function getGoogleAccessToken(encodedCredentials) {
     throw new Error(`Google OAuth returned ${response.status}: ${result?.error_description ?? result?.error ?? "unknown error"}`);
   }
 
-  cachedGoogleAccessToken = {
+  cachedGoogleAccessTokens.set(scope, {
+    credentials: encodedCredentials,
     value: result.access_token,
     expiresAt: now + Number(result.expires_in ?? 3600),
-  };
-  return cachedGoogleAccessToken.value;
+  });
+  return result.access_token;
 }
 
 function decodeBase64Utf8(value) {

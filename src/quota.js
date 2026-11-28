@@ -1,0 +1,78 @@
+const REQUEST_METRIC = "generativelanguage.googleapis.com/quota/generate_content_free_tier_requests";
+
+// Daily Gemini quotas reset at midnight in America/Los_Angeles, including DST.
+export function pacificDayStart(now) {
+  const formatter = new Intl.DateTimeFormat("en-US", {
+    timeZone: "America/Los_Angeles", year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit", hourCycle: "h23",
+  });
+  const parts = Object.fromEntries(formatter.formatToParts(now).map(({ type, value }) => [type, value]));
+  const localMidnight = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day));
+  let result = localMidnight;
+  for (let pass = 0; pass < 3; pass += 1) {
+    const local = Object.fromEntries(formatter.formatToParts(new Date(result)).map(({ type, value }) => [type, value]));
+    const represented = Date.UTC(Number(local.year), Number(local.month) - 1, Number(local.day), Number(local.hour), Number(local.minute), Number(local.second));
+    result += localMidnight - represented;
+  }
+  return new Date(result);
+}
+
+async function readSeries(project, token, filter, start, end) {
+  const series = [];
+  let pageToken;
+  do {
+    const url = new URL(`https://monitoring.googleapis.com/v3/projects/${project}/timeSeries`);
+    url.search = new URLSearchParams({
+      filter, "interval.startTime": start.toISOString(), "interval.endTime": end.toISOString(),
+      view: "FULL", pageSize: "10000", ...(pageToken ? { pageToken } : {}),
+    }).toString();
+    const response = await fetch(url.toString(), {
+      headers: { Authorization: `Bearer ${token}` }, signal: AbortSignal.timeout(10_000),
+    });
+    if (!response.ok) throw new Error(`Monitoring request failed (${response.status})`);
+    const data = await response.json();
+    if (data.executionErrors?.length) throw new Error("Incomplete monitoring response");
+    series.push(...(data.timeSeries ?? []));
+    pageToken = data.nextPageToken;
+  } while (pageToken);
+  return series;
+}
+
+function numericValue(point) {
+  const raw = point.value?.int64Value ?? point.value?.doubleValue;
+  const value = raw === undefined ? NaN : Number(raw);
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error("Invalid quota metric value");
+  return value;
+}
+
+export async function readGeminiQuota(project, model, token, now = new Date()) {
+  if (!/^(?:[a-z][a-z0-9-]{4,61}[a-z0-9]|\d+)$/.test(project) || !/^[a-zA-Z0-9._-]+$/.test(model)) {
+    throw new Error("Invalid Gemini project or model");
+  }
+  const modelFilter = ` AND metric.labels.model = "${model}"`;
+  const limits = await readSeries(project, token,
+    `metric.type = "${REQUEST_METRIC}/limit"${modelFilter}`,
+    new Date(now.getTime() - 10 * 60_000), now);
+  const daily = limits.filter((series) => /PerDay/i.test(series.metric?.labels?.limit_name ?? ""));
+  if (!daily.length) throw new Error("Daily free-tier limit is not available for this model");
+  const points = daily.map((series) => series.points?.[0]);
+  if (points.some((point) => !point || now.getTime() - Date.parse(point.interval?.endTime) > 5 * 60_000 || !Number.isFinite(Date.parse(point.interval?.endTime)))) {
+    throw new Error("Daily quota metrics are stale or missing");
+  }
+  const values = points.map(numericValue);
+  if (new Set(values).size !== 1) throw new Error("Conflicting daily quota limits");
+  const limit = values[0];
+  const limitNames = [...new Set(daily.map((series) => series.metric.labels.limit_name))];
+  if (limitNames.length !== 1 || !/^[a-zA-Z0-9_-]+$/.test(limitNames[0])) throw new Error("Ambiguous daily quota metric");
+  const dayStart = pacificDayStart(now);
+  const usage = await readSeries(project, token,
+    `metric.type = "${REQUEST_METRIC}/usage"${modelFilter} AND metric.labels.limit_name = "${limitNames[0]}"`, dayStart, now);
+  const usagePoints = usage.flatMap((series) => series.points ?? []);
+  // Missing telemetry is not evidence of zero usage.
+  if (!usagePoints.length) return { limit, used: null, remaining: null, dayStart, observedAt: null };
+  if (usage.some((series) => series.metricKind !== "DELTA")) throw new Error("Unexpected usage metric type");
+  const used = usagePoints.reduce((total, point) => total + numericValue(point), 0);
+  const observedAt = new Date(Math.max(...usagePoints.map((point) => Date.parse(point.interval?.endTime))));
+  if (!Number.isFinite(observedAt.getTime())) throw new Error("Invalid usage timestamp");
+  return { limit, used, remaining: Math.max(0, limit - used), dayStart, observedAt };
+}

@@ -24,6 +24,7 @@ No existing group is automatically approved. Changing the configured owner requi
 | `/disable` | Group | Revoke that group |
 | `/status` | Group or private | Show the chat ID and access status |
 | `/groups` | Private | List all known group names, IDs, and approval/membership status |
+| `/quota` | Private | Read Gemini's daily free-tier limit and usage from Cloud Monitoring |
 | `/disable <chat ID>` | Private | Revoke a group by ID without visiting it |
 | `/help` | Group or private | Show commands |
 | `/whoami` | Private | Return the sender's own user ID, even before owner setup |
@@ -35,6 +36,21 @@ Approvals are stored separately from translation mappings in the existing Worker
 `/groups` includes **Approved**, **Not approved**, **Removed**, and migrated groups. A separate registry records only group IDs, names, and membership/migration status when the bot receives group messages (including service or non-text messages) or membership updates. Discovery never approves a group or calls a translation API. Metadata is written only when it changes; message content and sender details are not stored in this registry. Existing approvals remain visible even before their groups are observed by this version.
 
 Telegram does not provide an endpoint to enumerate every group containing a bot. Previously unknown groups appear after a new message or membership update reaches the bot. If Privacy Mode prevents ordinary messages from reaching it, send a command explicitly addressed to the bot in that group to trigger discovery. The list reflects received updates, not a live membership audit, and is available only to the owner in a private chat.
+
+### Gemini quota reporting
+
+`/quota` is owner-only and private-only. It reads Google's project-wide daily free-tier request limit and usage for `GEMINI_MODEL` through Cloud Monitoring, then calculates estimated remaining requests. It does not generate a Gemini response or consume a translation request. Per-minute request/token capacity is not included in this report.
+
+Setup:
+
+1. Set `GEMINI_PROJECT_ID` in `wrangler.jsonc` to the project ID shown for your Gemini key in AI Studio (not the separate Google Translate project). This is a project identifier, not an API key. For local development, set it in the ignored `.dev.vars` file.
+2. In the **Gemini project's** IAM settings, grant the Google service account already used by this bot the **Monitoring Viewer** role (`roles/monitoring.viewer`). The account's email is in the original service-account credential file. This lets it read that project's metrics without giving it billing or quota-management permissions; you do not need to create another service-account key.
+3. Cloud Monitoring API access must be available on that project. Keep Gemini on the Free tier. If Google requires billing to expose monitoring metrics, stop: do not enable billing for this feature. `/quota` will explain that reporting is unavailable, and you can use AI Studio instead.
+4. Redeploy, then send `/quota` privately from your owner account.
+
+Google documents [daily free-tier request limit and usage metrics](https://docs.cloud.google.com/monitoring/api/metrics_gcp_d_h#generativelanguage) and [OAuth-authenticated metric reads](https://docs.cloud.google.com/monitoring/api/ref_v3/rest/v3/projects.timeSeries/list). The Gemini API key alone cannot authorize these Monitoring reads. The bot obtains a separate read-only Monitoring OAuth token using its existing service-account credentials, with a separate cache from the translation token.
+
+Metrics can lag by several minutes. Remaining requests are an estimate based on reported usage, not a real-time reservation or a guarantee that a request will succeed. The report includes the usage timestamp in Bangkok time. Daily usage is summed since midnight **America/Los_Angeles**, including daylight-saving changes, matching Gemini's Pacific reset. Usage elsewhere in the same project is included. Missing usage is shown as **unknown**, never as zero or a full available balance. Missing, stale, conflicting, or inaccessible limit metrics produce an unavailable message. No fallback counter or hard-coded daily allowance is substituted, and the bot never enables billing or changes quotas.
 
 The AI prompt uses general translation rules: interpret whole sentences and phrases, resolve word meanings from grammar, the current message, and any supplied reply context, preserve semantic relationships and tone, and avoid adding unstated details. Short or elliptical messages are interpreted using conventional conversational usage, with minimal grammatical additions and careful attention to the scope of restrictions and quantifiers. Unresolved ambiguity is preserved where possible without forcing word-for-word phrasing that changes the likely meaning. The prompt contains no case-specific examples or vocabulary exceptions.
 

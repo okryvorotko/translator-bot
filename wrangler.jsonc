@@ -5,6 +5,7 @@
 	"compatibility_date": "2026-08-20",
 	"workers_dev": true,
 	"vars": {
+		"GEMINI_PROJECT_ID": "",
 		"GEMINI_MODEL": "gemini-3.5-flash-lite"
 	},
 	"kv_namespaces": [

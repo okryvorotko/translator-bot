@@ -147,6 +147,47 @@ test("whoami works privately without owner setup but never claims ownership", as
   assert.equal(mappings.size, 0);
 });
 
+test("quota is owner-only, private-only, and reports missing configuration without translation calls", async (t) => {
+  const { env, calls, sent } = setup(t);
+  const outsider = update("/quota");
+  outsider.message.from.id = outsider.message.chat.id = 8;
+  await handleUpdate(outsider, env);
+  assert.equal(calls.length, 0);
+  await handleUpdate(groupUpdate("/quota"), env);
+  assert.equal(sent().at(-1).body.text, "Send /quota in your private chat with the bot.");
+  await handleUpdate(update("/quota"), env);
+  assert.match(sent().at(-1).body.text, /GEMINI_PROJECT_ID/);
+  assert.equal(calls.every((call) => call.url.endsWith("/sendMessage")), true);
+});
+
+test("quota reads monitoring metrics with its own OAuth scope and reports estimated remaining", async (t) => {
+  const { env, sent, calls } = setup(t);
+  env.GEMINI_PROJECT_ID = "gemini-project";
+  const originalFetch = globalThis.fetch;
+  const scopes = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    if (url.includes("oauth.example")) {
+      const assertion = options.body.get("assertion");
+      scopes.push(JSON.parse(Buffer.from(assertion.split(".")[1], "base64url").toString()).scope);
+    }
+    if (url.includes("monitoring.googleapis.com")) {
+      const isLimit = new URL(url).searchParams.get("filter").includes('/limit"');
+      return Response.json({ timeSeries: [{
+        metric: { labels: { limit_name: "GenerateRequestsPerDayPerProjectPerModel-FreeTier" } },
+        metricKind: isLimit ? "GAUGE" : "DELTA",
+        points: [{ value: { int64Value: isLimit ? "500" : "75" }, interval: { endTime: new Date().toISOString() } }],
+      }] });
+    }
+    return originalFetch(url, options);
+  });
+  await handleUpdate(update("/quota"), env);
+  assert.ok(scopes.includes("https://www.googleapis.com/auth/monitoring.read"));
+  assert.match(sent()[0].body.text, /Daily limit: 500/);
+  assert.match(sent()[0].body.text, /Reported used today: 75/);
+  assert.match(sent()[0].body.text, /Estimated remaining: 425/);
+  assert.equal(calls.some((call) => call.url.includes("translation.googleapis.com") || call.url.includes("generativelanguage.googleapis.com")), false);
+});
+
 test("anonymous, forwarded, edited, or bot-sent commands cannot approve a group", async (t) => {
   const { env, calls, mappings } = setup(t);
   const anonymous = groupUpdate("/enable");
