@@ -210,14 +210,15 @@ async function handleCommand(message, env, ownerId, isOwner) {
       const token = await getGoogleAccessToken(env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64, "https://www.googleapis.com/auth/monitoring.read");
       const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
       const quota = await readGeminiQuota(String(env.GEMINI_PROJECT_ID), model, token);
-      report = `Gemini quota — ${model}\nDaily limit: ${quota.limit} requests\n`;
+      const formatTime = (date) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short" }).format(date);
+      report = `Gemini quota — ${model}\nReported daily limit: ${quota.limit} requests\nLimit last observed: ${formatTime(quota.limitObservedAt)} (Bangkok)\n`;
       if (quota.used === null) {
         report += "Used / remaining: unknown (Google has not returned usage data).";
       } else {
-        const observed = new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short" }).format(quota.observedAt);
+        const observed = formatTime(quota.observedAt);
         report += `Reported used today: ${quota.used}\nEstimated remaining: ${quota.remaining}\nUsage data through: ${observed} (Bangkok)`;
       }
-      report += "\nResets at midnight Pacific time. Google metrics can lag by several minutes; recent requests may be missing. This is project-wide daily usage, not a guarantee of per-minute capacity.";
+      report += "\nResets at midnight Pacific time. Limit samples may be older than usage samples; limits may have changed since last observed. Google metrics can lag by several minutes; recent requests may be missing. This is project-wide daily usage, not a guarantee of per-minute capacity.";
     } catch (error) {
       console.error("Gemini quota monitoring unavailable", {
         code: error instanceof QuotaMonitoringError ? error.code : "QUOTA_DATA_UNAVAILABLE",

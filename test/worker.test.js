@@ -182,7 +182,7 @@ test("quota reads monitoring metrics with its own OAuth scope and reports estima
   });
   await handleUpdate(update("/quota"), env);
   assert.ok(scopes.includes("https://www.googleapis.com/auth/monitoring.read"));
-  assert.match(sent()[0].body.text, /Daily limit: 500/);
+  assert.match(sent()[0].body.text, /Reported daily limit: 500/);
   assert.match(sent()[0].body.text, /Reported used today: 75/);
   assert.match(sent()[0].body.text, /Estimated remaining: 425/);
   assert.equal(calls.some((call) => call.url.includes("translation.googleapis.com") || call.url.includes("generativelanguage.googleapis.com")), false);

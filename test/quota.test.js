@@ -48,13 +48,28 @@ test("missing usage remains unknown instead of claiming the whole allowance is a
   assert.equal(report.remaining, null);
 });
 
-test("missing, stale, malformed, or conflicting limit metrics are rejected", async (t) => {
-  for (const series of [[], [{ ...limitSeries(), points: [point(500, "2026-11-28T11:00:00Z")] }],
+test("missing, out-of-window, malformed, or conflicting limit metrics are rejected", async (t) => {
+  for (const series of [[], [{ ...limitSeries(), points: [point(500, "2026-11-20T11:00:00Z")] }],
     [limitSeries(500), limitSeries(600)], [limitSeries(-1)]]) {
     t.mock.method(globalThis, "fetch", async () => Response.json({ timeSeries: series }));
     await assert.rejects(readGeminiQuota("gemini-project", "gemini-3.5-flash-lite", "token", now));
     t.mock.restoreAll();
   }
+});
+
+test("older limit samples remain usable with their timestamp when no fresh limit sample is emitted", async (t) => {
+  t.mock.method(globalThis, "fetch", async (rawUrl) => {
+    const url = new URL(rawUrl);
+    if (url.searchParams.get("filter").includes('/limit"')) {
+      assert.equal(url.searchParams.get("interval.startTime"), "2026-11-21T12:00:00.000Z");
+      return Response.json({ timeSeries: [{ ...limitSeries(), points: [point(500, "2026-11-28T08:22:40Z")] }] });
+    }
+    assert.equal(url.searchParams.get("interval.startTime"), "2026-11-28T08:00:00.000Z");
+    return Response.json({ timeSeries: [usageSeries(75)] });
+  });
+  const quota = await readGeminiQuota("gemini-project", "gemini-3.5-flash-lite", "token", now);
+  assert.equal(quota.remaining, 425);
+  assert.equal(quota.limitObservedAt.toISOString(), "2026-11-28T08:22:40.000Z");
 });
 
 test("monitoring permission errors do not become a fabricated quota balance", async (t) => {

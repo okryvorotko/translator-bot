@@ -1,4 +1,5 @@
 const REQUEST_METRIC = "generativelanguage.googleapis.com/quota/generate_content_free_tier_requests";
+const LIMIT_LOOKBACK_MS = 7 * 24 * 60 * 60_000;
 
 export class QuotaMonitoringError extends Error {
   constructor(code, status, message) {
@@ -79,13 +80,15 @@ export async function readGeminiQuota(project, model, token, now = new Date()) {
   const modelFilter = ` AND metric.labels.model = "${model}"`;
   const limits = await readSeries(project, token,
     `metric.type = "${REQUEST_METRIC}/limit"${modelFilter}`,
-    new Date(now.getTime() - 10 * 60_000), now);
+    new Date(now.getTime() - LIMIT_LOOKBACK_MS), now);
   const daily = limits.filter((series) => /PerDay/i.test(series.metric?.labels?.limit_name ?? ""));
-  if (!daily.length) throw new Error("Daily free-tier limit is not available for this model");
+  if (!daily.length) throw new QuotaMonitoringError("QUOTA_LIMIT_MISSING", undefined,
+    "Google Monitoring returned no daily free-tier limit samples for this model in the last 7 days. Access succeeded, but remaining quota cannot be calculated. Check AI Studio.");
   const points = daily.map((series) => series.points?.[0]);
-  if (points.some((point) => !point || now.getTime() - Date.parse(point.interval?.endTime) > 5 * 60_000 || !Number.isFinite(Date.parse(point.interval?.endTime)))) {
-    throw new Error("Daily quota metrics are stale or missing");
+  if (points.some((point) => !point || now.getTime() - Date.parse(point.interval?.endTime) > LIMIT_LOOKBACK_MS || !Number.isFinite(Date.parse(point.interval?.endTime)))) {
+    throw new Error("Daily quota limit samples are missing or outside the reporting window");
   }
+  const limitObservedAt = new Date(Math.min(...points.map((point) => Date.parse(point.interval.endTime))));
   const values = points.map(numericValue);
   if (new Set(values).size !== 1) throw new Error("Conflicting daily quota limits");
   const limit = values[0];
@@ -96,10 +99,10 @@ export async function readGeminiQuota(project, model, token, now = new Date()) {
     `metric.type = "${REQUEST_METRIC}/usage"${modelFilter} AND metric.labels.limit_name = "${limitNames[0]}"`, dayStart, now);
   const usagePoints = usage.flatMap((series) => series.points ?? []);
   // Missing telemetry is not evidence of zero usage.
-  if (!usagePoints.length) return { limit, used: null, remaining: null, dayStart, observedAt: null };
+  if (!usagePoints.length) return { limit, limitObservedAt, used: null, remaining: null, dayStart, observedAt: null };
   if (usage.some((series) => series.metricKind !== "DELTA")) throw new Error("Unexpected usage metric type");
   const used = usagePoints.reduce((total, point) => total + numericValue(point), 0);
   const observedAt = new Date(Math.max(...usagePoints.map((point) => Date.parse(point.interval?.endTime))));
   if (!Number.isFinite(observedAt.getTime())) throw new Error("Invalid usage timestamp");
-  return { limit, used, remaining: Math.max(0, limit - used), dayStart, observedAt };
+  return { limit, limitObservedAt, used, remaining: Math.max(0, limit - used), dayStart, observedAt };
 }
