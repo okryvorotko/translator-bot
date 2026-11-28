@@ -43,7 +43,7 @@ Telegram does not provide an endpoint to enumerate every group containing a bot.
 
 Setup:
 
-1. Set `GEMINI_PROJECT_ID` in `wrangler.jsonc` to the project ID shown for your Gemini key in AI Studio (not the separate Google Translate project). This is a project identifier, not an API key. For local development, set it in the ignored `.dev.vars` file.
+1. Add `GEMINI_PROJECT_ID` as a **GitHub Actions repository secret** using the project ID shown for your Gemini key in AI Studio (not the separate Google Translate project). The deployment workflow uploads it to Cloudflare as a Worker secret. Adding a GitHub secret alone does not change an already-deployed Worker: deploy the updated workflow afterward. For direct configuration, run `npx wrangler secret put GEMINI_PROJECT_ID`. For local development, set it in the ignored `.dev.vars` file. This setting is separate from the Gemini API key; keep it out of `wrangler.jsonc` to avoid colliding with the Worker secret.
 2. In the **Gemini project's** IAM settings, grant the Google service account already used by this bot the **Monitoring Viewer** role (`roles/monitoring.viewer`). The account's email is in the original service-account credential file. This lets it read that project's metrics without giving it billing or quota-management permissions; you do not need to create another service-account key.
 3. Cloud Monitoring API access must be available on that project. Keep Gemini on the Free tier. If Google requires billing to expose monitoring metrics, stop: do not enable billing for this feature. `/quota` will explain that reporting is unavailable, and you can use AI Studio instead.
 4. Redeploy, then send `/quota` privately from your owner account.
@@ -98,6 +98,7 @@ npx wrangler secret put TELEGRAM_BOT_TOKEN
 npx wrangler secret put TELEGRAM_WEBHOOK_SECRET
 npx wrangler secret put GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
 npx wrangler secret put GEMINI_API_KEY
+npx wrangler secret put GEMINI_PROJECT_ID
 npx wrangler secret put OWNER_USER_ID
 npx wrangler kv namespace create MESSAGE_MAPPINGS
 npm test
@@ -154,6 +155,7 @@ In GitHub, open **Settings → Secrets and variables → Actions** and add these
 | `OWNER_USER_ID` | Your numeric Telegram user ID; uploaded as a Cloudflare Worker secret |
 | `GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64` | Base64 of the complete existing service-account JSON |
 | `GEMINI_API_KEY` | Gemini API key from the separate Free-tier project for the second translation |
+| `GEMINI_PROJECT_ID` | Project ID belonging to that Gemini key, used for quota monitoring |
 
 Create the Cloudflare token from **My Profile → API Tokens → Create Token → Custom token** and limit it to the relevant account. GitHub Actions copies the runtime secrets into Cloudflare; they are never placed in `wrangler.jsonc`.
 
@@ -176,6 +178,7 @@ TELEGRAM_BOT_TOKEN=...
 TELEGRAM_WEBHOOK_SECRET=...
 GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64=...
 GEMINI_API_KEY=...
+GEMINI_PROJECT_ID=...
 OWNER_USER_ID=...
 # Optional model override:
 GEMINI_MODEL=gemini-3.5-flash-lite

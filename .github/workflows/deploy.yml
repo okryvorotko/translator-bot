@@ -54,12 +54,14 @@ jobs:
             TELEGRAM_WEBHOOK_SECRET
             GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64
             GEMINI_API_KEY
+            GEMINI_PROJECT_ID
             OWNER_USER_ID
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_WEBHOOK_SECRET: ${{ secrets.TELEGRAM_WEBHOOK_SECRET }}
           GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64: ${{ secrets.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64 }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_PROJECT_ID: ${{ secrets.GEMINI_PROJECT_ID }}
           OWNER_USER_ID: ${{ secrets.OWNER_USER_ID }}
       - name: Register Telegram webhook
         env:

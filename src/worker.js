@@ -202,7 +202,7 @@ async function handleCommand(message, env, ownerId, isOwner) {
       return;
     }
     if (!env.GEMINI_PROJECT_ID) {
-      await reply("Quota reporting needs GEMINI_PROJECT_ID and Monitoring Viewer access for the bot's Google service account on that project. Keep Gemini billing disabled.");
+      await reply("GEMINI_PROJECT_ID is missing from this Worker. Add it to GitHub Actions repository secrets and redeploy the updated workflow, or set it directly with wrangler secret put GEMINI_PROJECT_ID. Monitoring permissions have not been checked yet. Keep Gemini billing disabled.");
       return;
     }
     let report;
