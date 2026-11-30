@@ -81,9 +81,9 @@ export async function handleUpdate(update, env) {
 
   const translatedMessageIds = [];
   const providers = [
-    ["Google", () => translateText(message.text, targetLanguage, env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64)],
     ["AI", () => translateWithAI(message.text, targetLanguage, env,
       message.reply_to_message?.text ?? message.reply_to_message?.caption)],
+    ["Google", () => translateText(message.text, targetLanguage, env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64)],
   ];
   const sections = await Promise.all(providers.map(async ([label, translate]) => {
     let translation;
