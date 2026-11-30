@@ -375,7 +375,7 @@ test("sends AI then Google in one reply, with matching translation direction", a
   assert.equal(calls.find((call) => call.url.includes("translation.googleapis.com")).body.target, "en");
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
   assert.match(ai.body.systemInstruction.parts[0].text, /into English/);
-  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "สวัสดี" });
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "สวัสดี", message_speaker: "Speaker 1" });
   assert.equal(ai.options.headers["x-goog-api-key"], "test-key");
   assert.equal(ai.url, "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent");
   assert.equal(ai.body.generationConfig.maxOutputTokens, 8192);
@@ -405,6 +405,8 @@ test("reply context goes only to Gemini in a single request, without parent meta
   assert.equal(aiCalls.length, 1);
   assert.deepEqual(JSON.parse(aiCalls[0].body.contents[0].parts[0].text), {
     message_to_translate: "เฉพาะคนค่ะ",
+    message_speaker: "Speaker 1",
+    reply_speaker: "Unknown speaker",
     reply_context: incoming.message.reply_to_message.text,
     reply_context_truncated: false,
   });
@@ -438,7 +440,7 @@ test("non-text reply targets add no context", async (t) => {
   incoming.message.reply_to_message = { photo: [{}] };
   await handleUpdate(incoming, env);
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
-  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "Hello" });
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "Hello", message_speaker: "Speaker 1" });
 });
 
 test("preceding history is stored only after authorization and isolated by chat and topic", async (t) => {
@@ -455,7 +457,7 @@ test("preceding history is stored only after authorization and isolated by chat 
   second.message.message_id = 2;
   await handleUpdate(second, env);
   let ai = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com")).at(-1);
-  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, ["first private message"]);
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, [{ speaker: "Speaker 1", text: "first private message" }]);
   await handleUpdate(groupUpdate("/enable"), env);
   for (const [topic, messageId, text] of [[10, 3, "topic ten"], [20, 4, "topic twenty"], [10, 5, "topic ten again"]]) {
     const incoming = groupUpdate(text, 8);
@@ -463,7 +465,7 @@ test("preceding history is stored only after authorization and isolated by chat 
     incoming.message.message_id = messageId;
     await handleUpdate(incoming, env);
     ai = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com")).at(-1);
-    assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, messageId === 5 ? ["topic ten"] : undefined);
+    assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, messageId === 5 ? [{ speaker: "Speaker 1", text: "topic ten" }] : undefined);
   }
   assert.deepEqual([...env.CHAT_HISTORY.records.keys()], ["7:7:0", "7:-10042:10", "7:-10042:20"]);
 });
@@ -488,7 +490,31 @@ test("captions contribute context, commands and bot output do not, and reply ove
   const input = JSON.parse(ai.body.contents[0].parts[0].text);
   assert.equal(input.reply_context, "picture caption");
   assert.equal(input.recent_context, undefined);
-  assert.deepEqual(env.CHAT_HISTORY.records.get("7:7:0").get("messages"), [{ id: 1, text: "picture caption" }, { id: 2, text: "reply" }]);
+  assert.deepEqual(env.CHAT_HISTORY.records.get("7:7:0").get("messages"), [{ id: 1, text: "picture caption", sender: "user:7" }, { id: 2, text: "reply", sender: "user:7" }]);
+});
+
+test("group participants are linked across history, reply target, and current message using anonymous labels", async (t) => {
+  const { env, calls } = setup(t);
+  await handleUpdate(groupUpdate("/enable"), env);
+  const first = groupUpdate("Is this yours?", 80001);
+  first.message.message_id = 1;
+  first.message.from.first_name = "Private first name";
+  await handleUpdate(first, env);
+  const second = groupUpdate("Yes, mine", 90002);
+  second.message.message_id = 2;
+  await handleUpdate(second, env);
+  const third = groupUpdate("Then take it", 80001);
+  third.message.message_id = 3;
+  third.message.reply_to_message = second.message;
+  await handleUpdate(third, env);
+  const ai = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com")).at(-1);
+  const input = JSON.parse(ai.body.contents[0].parts[0].text);
+  assert.deepEqual(input, {
+    message_to_translate: "Then take it", message_speaker: "Speaker 1",
+    reply_context: "Yes, mine", reply_speaker: "Speaker 2", reply_context_truncated: false,
+    recent_context: [{ speaker: "Speaker 1", text: "Is this yours?" }],
+  });
+  assert.doesNotMatch(ai.body.contents[0].parts[0].text, /80001|90002|Private first name|user:/);
 });
 
 test("AI errors preserve Google reply and acknowledge the webhook", async (t) => {
