@@ -4,7 +4,7 @@ const TELEGRAM_API = "https://api.telegram.org";
 const GOOGLE_TRANSLATE_API = "https://translation.googleapis.com/language/translate/v2";
 const GEMINI_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models";
 const MAX_TELEGRAM_MESSAGE_LENGTH = 4096;
-const MAX_REPLY_CONTEXT_CHARACTERS = 1000;
+const MAX_REPLY_CONTEXT_CHARACTERS = 2000;
 const GOOGLE_TRANSLATION_SCOPE = "https://www.googleapis.com/auth/cloud-translation";
 const cachedGoogleAccessTokens = new Map();
 let cachedBotIdentity;

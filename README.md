@@ -2,7 +2,7 @@
 
 A Telegram bot deployed as a Cloudflare Worker. Messages containing Thai characters are translated to English; other text is translated to Thai. Each message gets one reply with two labeled sections for comparison: **AI** using Gemini first, then **Google**. The providers run concurrently, and the bot waits for both results before replying. Both providers translate the original text. Gemini also receives bounded context from the message being replied to when available.
 
-The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI_MODEL` in `wrangler.jsonc`. It translates only the current message, preserving tone and slang without adding explanations. For Telegram replies, the parent message text (or caption) is included as context, capped at 1,000 Unicode characters. No surrounding chat history, nested reply chain, or sender details are sent, and no additional message history is stored. Messages without a text/caption reply target have no extra context. Each translation still uses one Gemini request; the bounded context adds input tokens. Messages are sent to Google Translate and the Gemini API. Gemini free-tier content may be used to improve Google products. Use a separate Gemini project on the Free tier with no linked billing account to avoid paid Gemini usage. The bot does not enable billing or switch providers when quota is exhausted.
+The AI model defaults to `gemini-3.5-flash-lite` and can be changed with `GEMINI_MODEL` in `wrangler.jsonc`. It translates only the current message, preserving tone and slang without adding explanations. For Telegram replies, the parent message text (or caption) is included as context, capped at 2,000 Unicode characters. No surrounding chat history, nested reply chain, or sender details are sent, and no additional message history is stored. Messages without a text/caption reply target have no extra context. Each translation still uses one Gemini request; the bounded context adds input tokens. Messages are sent to Google Translate and the Gemini API. Gemini free-tier content may be used to improve Google products. Use a separate Gemini project on the Free tier with no linked billing account to avoid paid Gemini usage. The bot does not enable billing or switch providers when quota is exhausted.
 
 The Worker uses Telegram webhooks, so there is no always-running server and no EC2 instance to maintain.
 
@@ -153,7 +153,7 @@ You must also approve the group with `/enable` from the configured owner account
 
 ## Automatic deployment with GitHub Actions
 
-`.github/workflows/deploy.yml` is a manual action that tests and deploys the bot. It replaces the former EC2 SSH deployment. `.github/workflows/terminate.yml` is a manual action that removes the Telegram webhook, discards pending updates, and deletes the Cloudflare Worker. Both workflows only run when triggered by the repository owner.
+`.github/workflows/deploy.yml` tests and deploys the bot automatically on every push to `master`, and can also be run manually by the repository owner. Pushes to other branches do not deploy. It replaces the former EC2 SSH deployment. `.github/workflows/terminate.yml` remains a manual, owner-only action that removes the Telegram webhook, discards pending updates, and deletes the Cloudflare Worker.
 
 In GitHub, open **Settings → Secrets and variables → Actions** and add these repository secrets:
 

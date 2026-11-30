@@ -1,6 +1,9 @@
 name: Deploy Cloudflare Worker
 
 on:
+  push:
+    branches:
+      - master
   workflow_dispatch:
 
 permissions:
@@ -12,7 +15,7 @@ concurrency:
 
 jobs:
   test-and-deploy:
-    if: github.actor == github.repository_owner
+    if: github.event_name == 'push' || github.actor == github.repository_owner
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository

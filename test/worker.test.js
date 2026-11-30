@@ -421,11 +421,11 @@ test("edited replies use caption context when the parent has no text", async (t)
 
 test("reply context is bounded without splitting Unicode characters or changing the current message", async (t) => {
   const { env, calls } = setup(t);
-  const parent = '😀"\n'.repeat(500);
+  const parent = '😀"\n'.repeat(1000);
   await translateWithAI("Current message", "en", env, parent);
   const input = JSON.parse(calls[0].body.contents[0].parts[0].text);
-  assert.equal(input.reply_context, Array.from(parent).slice(0, 1000).join(""));
-  assert.equal(Array.from(input.reply_context).length, 1000);
+  assert.equal(input.reply_context, Array.from(parent).slice(0, 2000).join(""));
+  assert.equal(Array.from(input.reply_context).length, 2000);
   assert.equal(input.reply_context_truncated, true);
   assert.equal(input.message_to_translate, "Current message");
 });
