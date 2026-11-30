@@ -2,6 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { generateKeyPairSync } from "node:crypto";
 import worker, { containsThai, splitMessage, handleUpdate, translateWithAI } from "../src/worker.js";
+import { historyNamespace } from "./history-fixture.js";
 
 test("detects Thai characters", () => {
   assert.equal(containsThai("สวัสดีครับ"), true);
@@ -33,6 +34,7 @@ function setup(t, { googleFails = false, aiFails = false, aiText = "AI translati
     GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64: credentials,
     GEMINI_API_KEY: "test-key",
     OWNER_USER_ID: "7",
+    CHAT_HISTORY: historyNamespace(),
     MESSAGE_MAPPINGS: {
       async get(key) { return JSON.parse(mappings.get(key) ?? "null"); },
       async put(key, value, options) { mappings.set(key, value); metadata.set(key, options?.metadata); },
@@ -424,8 +426,8 @@ test("reply context is bounded without splitting Unicode characters or changing 
   const parent = '😀"\n'.repeat(1000);
   await translateWithAI("Current message", "en", env, parent);
   const input = JSON.parse(calls[0].body.contents[0].parts[0].text);
-  assert.equal(input.reply_context, Array.from(parent).slice(0, 2000).join(""));
-  assert.equal(Array.from(input.reply_context).length, 2000);
+  assert.equal(input.reply_context, Array.from(parent).slice(0, 1000).join(""));
+  assert.equal(Array.from(input.reply_context).length, 1000);
   assert.equal(input.reply_context_truncated, true);
   assert.equal(input.message_to_translate, "Current message");
 });
@@ -437,6 +439,56 @@ test("non-text reply targets add no context", async (t) => {
   await handleUpdate(incoming, env);
   const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
   assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text), { message_to_translate: "Hello" });
+});
+
+test("preceding history is stored only after authorization and isolated by chat and topic", async (t) => {
+  const { env, calls } = setup(t);
+  await handleUpdate(groupUpdate("unapproved", 8), env);
+  const outsider = update("private outsider");
+  outsider.message.chat.id = outsider.message.from.id = 8;
+  await handleUpdate(outsider, env);
+  assert.equal(env.CHAT_HISTORY.records.size, 0);
+  const first = update("first private message");
+  first.message.message_id = 1;
+  await handleUpdate(first, env);
+  const second = update("next private message");
+  second.message.message_id = 2;
+  await handleUpdate(second, env);
+  let ai = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com")).at(-1);
+  assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, ["first private message"]);
+  await handleUpdate(groupUpdate("/enable"), env);
+  for (const [topic, messageId, text] of [[10, 3, "topic ten"], [20, 4, "topic twenty"], [10, 5, "topic ten again"]]) {
+    const incoming = groupUpdate(text, 8);
+    incoming.message.message_thread_id = topic;
+    incoming.message.message_id = messageId;
+    await handleUpdate(incoming, env);
+    ai = calls.filter((call) => call.url.includes("generativelanguage.googleapis.com")).at(-1);
+    assert.deepEqual(JSON.parse(ai.body.contents[0].parts[0].text).recent_context, messageId === 5 ? ["topic ten"] : undefined);
+  }
+  assert.deepEqual([...env.CHAT_HISTORY.records.keys()], ["7:7:0", "7:-10042:10", "7:-10042:20"]);
+});
+
+test("captions contribute context, commands and bot output do not, and reply overlap is removed", async (t) => {
+  const { env, calls } = setup(t);
+  const caption = update();
+  delete caption.message.text;
+  caption.message.caption = "picture caption";
+  caption.message.message_id = 1;
+  await handleUpdate(caption, env);
+  assert.equal(calls.length, 0);
+  await handleUpdate(update("/help"), env);
+  const bot = update("bot translation");
+  bot.message.from.is_bot = true;
+  await handleUpdate(bot, env);
+  const incoming = update("reply");
+  incoming.message.message_id = 2;
+  incoming.message.reply_to_message = caption.message;
+  await handleUpdate(incoming, env);
+  const ai = calls.find((call) => call.url.includes("generativelanguage.googleapis.com"));
+  const input = JSON.parse(ai.body.contents[0].parts[0].text);
+  assert.equal(input.reply_context, "picture caption");
+  assert.equal(input.recent_context, undefined);
+  assert.deepEqual(env.CHAT_HISTORY.records.get("7:7:0").get("messages"), [{ id: 1, text: "picture caption" }, { id: 2, text: "reply" }]);
 });
 
 test("AI errors preserve Google reply and acknowledge the webhook", async (t) => {
