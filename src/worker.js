@@ -201,59 +201,41 @@ async function handleCommand(message, env, ownerId, isOwner) {
       await reply("Send /quota in your private chat with the bot.");
       return;
     }
-    if (!env.GEMINI_PROJECT_ID) {
-      await reply("GEMINI_PROJECT_ID is missing from this Worker. Add it to GitHub Actions repository secrets and redeploy the updated workflow, or set it directly with wrangler secret put GEMINI_PROJECT_ID. Monitoring permissions have not been checked yet. Keep Gemini billing disabled.");
-      return;
-    }
-    let report;
-    try {
-      const token = await getGoogleAccessToken(env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64, "https://www.googleapis.com/auth/monitoring.read");
-      const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
-      const quota = await readGeminiQuota(String(env.GEMINI_PROJECT_ID), model, token);
-      const formatTime = (date) => new Intl.DateTimeFormat("en-GB", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short" }).format(date);
-      report = `Gemini quota — ${model}\nReported daily limit: ${quota.limit} requests\nLimit last observed: ${formatTime(quota.limitObservedAt)} (Bangkok)\n`;
-      if (quota.used === null) {
-        report += "Used / remaining: unknown (Google has not returned usage data).";
-      } else {
-        const observed = formatTime(quota.observedAt);
-        report += `Reported used today: ${quota.used}\nEstimated remaining: ${quota.remaining}\nUsage data through: ${observed} (Bangkok)`;
-      }
+    let quota = null;
+    let tokens = null;
+    if (env.GEMINI_PROJECT_ID) {
       try {
-        const tokens = await readGeminiTokenQuota(String(env.GEMINI_PROJECT_ID), model, token);
-        report += "\n\nInput tokens";
-        for (const [period, label, usageLabel] of [
-          [tokens.perMinute, "Per-minute", "Latest reported minute"],
-          [tokens.perDay, "Daily", "Reported used today"],
-        ]) {
-          if (!period) {
-            report += `\n${label} token limit / usage: unavailable`;
-            continue;
-          }
-          report += `\n${label} token limit: ${period.unlimited ? "no finite cap reported" : period.limit.toLocaleString("en-US")}`;
-          report += `\nToken limit last observed: ${formatTime(period.limitObservedAt)} (Bangkok)`;
-          if (period.used === null) {
-            report += `\n${usageLabel}: unknown (no usage data)`;
-          } else {
-            report += `\n${usageLabel}: ${period.used.toLocaleString("en-US")} input tokens`;
-            if (!period.unlimited) report += `\nEstimated ${label.toLowerCase()} tokens remaining: ${period.remaining.toLocaleString("en-US")}`;
-            report += `\nToken usage data through: ${formatTime(period.observedAt)} (Bangkok)`;
+        const token = await getGoogleAccessToken(env.GOOGLE_SERVICE_ACCOUNT_CREDENTIALS_BASE64, "https://www.googleapis.com/auth/monitoring.read");
+        const model = env.GEMINI_MODEL || "gemini-3.5-flash-lite";
+        const results = await Promise.allSettled([
+          readGeminiQuota(String(env.GEMINI_PROJECT_ID), model, token),
+          readGeminiTokenQuota(String(env.GEMINI_PROJECT_ID), model, token),
+        ]);
+        if (results[0].status === "fulfilled") quota = results[0].value;
+        if (results[1].status === "fulfilled") tokens = results[1].value;
+        for (const result of results) {
+          if (result.status === "rejected") {
+            console.error("Gemini quota monitoring unavailable", {
+              code: result.reason instanceof QuotaMonitoringError ? result.reason.code : "QUOTA_DATA_UNAVAILABLE",
+              status: result.reason instanceof QuotaMonitoringError ? result.reason.status : undefined,
+            });
           }
         }
-        report += "\nPer-minute figures refer to that reported minute, not live available capacity. Input tokens include instructions and reply context; output tokens are not included in this input-token quota.";
-      } catch (error) {
-        report += `\n\nInput-token quota / usage unavailable. ${error instanceof QuotaMonitoringError ? error.message : "Google did not return usable token metrics."}`;
+      } catch {
+        console.error("Gemini quota authentication unavailable");
       }
-      report += "\n\nDaily counters reset at midnight Pacific time. Limit samples may be older than usage samples; limits may have changed since last observed. Google metrics can lag by several minutes; recent requests may be missing. Figures are project-wide estimates, not a guarantee a request will succeed.";
-    } catch (error) {
-      console.error("Gemini quota monitoring unavailable", {
-        code: error instanceof QuotaMonitoringError ? error.code : "QUOTA_DATA_UNAVAILABLE",
-        status: error instanceof QuotaMonitoringError ? error.status : undefined,
-      });
-      report = error instanceof QuotaMonitoringError
-        ? `Quota unavailable. ${error.message}\nNo remaining balance has been assumed.`
-        : "Quota unavailable. Check GEMINI_PROJECT_ID, Cloud Monitoring API access, and the service account's Monitoring Viewer role on the Gemini project. Google may not expose these metrics for your project. Do not enable billing to resolve this; check AI Studio instead. No remaining balance has been assumed.";
+    } else {
+      console.error("Gemini quota project ID is not configured");
     }
-    await reply(report);
+    const value = (number) => number == null ? "unknown" : number.toLocaleString("en-US");
+    await reply([
+      `Daily limit: ${value(quota?.limit)} requests`,
+      `Used today: ${value(quota?.used)}`,
+      `Estimated remaining: ${value(quota?.remaining)}`,
+      "",
+      `Per-minute token limit: ${tokens?.perMinute?.unlimited ? "unlimited" : value(tokens?.perMinute?.limit)}`,
+      `Estimated per-minute tokens remaining: ${tokens?.perMinute?.unlimited ? "unlimited" : value(tokens?.perMinute?.remaining)}`,
+    ].join("\n"));
   } else if (command === "enable") {
     if (!isGroup(message.chat) || argument) {
       await reply("Send /enable inside the group you want to approve.");

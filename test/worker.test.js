@@ -156,7 +156,7 @@ test("quota is owner-only, private-only, and reports missing configuration witho
   await handleUpdate(groupUpdate("/quota"), env);
   assert.equal(sent().at(-1).body.text, "Send /quota in your private chat with the bot.");
   await handleUpdate(update("/quota"), env);
-  assert.match(sent().at(-1).body.text, /GEMINI_PROJECT_ID/);
+  assert.equal(sent().at(-1).body.text, "Daily limit: unknown requests\nUsed today: unknown\nEstimated remaining: unknown\n\nPer-minute token limit: unknown\nEstimated per-minute tokens remaining: unknown");
   assert.equal(calls.every((call) => call.url.endsWith("/sendMessage")), true);
 });
 
@@ -189,15 +189,34 @@ test("quota reads monitoring metrics with its own OAuth scope and reports estima
   });
   await handleUpdate(update("/quota"), env);
   assert.ok(scopes.includes("https://www.googleapis.com/auth/monitoring.read"));
-  assert.match(sent()[0].body.text, /Reported daily limit: 500/);
-  assert.match(sent()[0].body.text, /Reported used today: 75/);
-  assert.match(sent()[0].body.text, /Estimated remaining: 425/);
-  assert.match(sent()[0].body.text, /Per-minute token limit: 250,000/);
-  assert.match(sent()[0].body.text, /Latest reported minute: 634 input tokens/);
-  assert.match(sent()[0].body.text, /Daily token limit: no finite cap reported/);
-  assert.match(sent()[0].body.text, /Reported used today: 1,500 input tokens/);
+  assert.equal(sent()[0].body.text, "Daily limit: 500 requests\nUsed today: 75\nEstimated remaining: 425\n\nPer-minute token limit: 250,000\nEstimated per-minute tokens remaining: 249,366");
   assert.equal(calls.some((call) => call.url.includes("translation.googleapis.com") || call.url.includes("generativelanguage.googleapis.com")), false);
 });
+
+for (const unavailable of ["requests", "tokens"]) {
+  test(`compact quota preserves available values when ${unavailable} metrics fail`, async (t) => {
+    const { env, sent } = setup(t);
+    env.GEMINI_PROJECT_ID = "gemini-project";
+    const originalFetch = globalThis.fetch;
+    t.mock.method(globalThis, "fetch", async (url, options) => {
+      if (!url.includes("monitoring.googleapis.com")) return originalFetch(url, options);
+      const filter = new URL(url).searchParams.get("filter");
+      const isTokens = filter.includes("input_token_count");
+      if (isTokens === (unavailable === "tokens")) return Response.json({}, { status: 403 });
+      const isLimit = filter.includes('/limit"');
+      return Response.json({ timeSeries: [{
+        metric: { labels: { limit_name: isTokens ? "GenerateContentInputTokensPerModelPerMinute-FreeTier" : "GenerateRequestsPerDayPerProjectPerModel-FreeTier" } },
+        metricKind: isLimit ? "GAUGE" : "DELTA",
+        points: [{ value: { int64Value: isLimit ? (isTokens ? "250000" : "500") : "100" }, interval: { endTime: new Date().toISOString() } }],
+      }] });
+    });
+    await handleUpdate(update("/quota"), env);
+    assert.equal(sent().length, 1);
+    assert.equal(sent()[0].body.text, unavailable === "tokens"
+      ? "Daily limit: 500 requests\nUsed today: 100\nEstimated remaining: 400\n\nPer-minute token limit: unknown\nEstimated per-minute tokens remaining: unknown"
+      : "Daily limit: unknown requests\nUsed today: unknown\nEstimated remaining: unknown\n\nPer-minute token limit: 250,000\nEstimated per-minute tokens remaining: 249,900");
+  });
+}
 
 test("anonymous, forwarded, edited, or bot-sent commands cannot approve a group", async (t) => {
   const { env, calls, mappings } = setup(t);
